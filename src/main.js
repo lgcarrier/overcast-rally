@@ -36,11 +36,12 @@ canvas.addEventListener('webglcontextrestored', () => location.reload(), false);
 // ---------- assets ----------
 const loader = new THREE.TextureLoader();
 const load = (n, srgb) => new Promise((res, rej) => loader.load('./assets/' + n, (t) => res(toLin(t, srgb)), undefined, rej));
-const [asphaltA, asphaltN, asphaltR, barkA, barkN, alcA, alcN, foliage] = await Promise.all([
+const [asphaltA, asphaltN, asphaltR, barkA, barkN, alcA, alcN, foliage, needA, needN, nomA, nomN, carA, carN] = await Promise.all([
   load('asphalt_albedo.jpg', true), load('asphalt_normal.jpg'), load('asphalt_rough.jpg'), load('bark_albedo.jpg', true), load('bark_normal.jpg'),
-  load('alcantara_albedo.jpg', true), load('alcantara_normal.jpg'), load('foliage_pine.png', true)]);
+  load('alcantara_albedo.jpg', true), load('alcantara_normal.jpg'), load('foliage_pine.png', true),
+  load('needles_albedo.jpg', true), load('needles_normal.jpg'), load('nomex_albedo.jpg', true), load('nomex_normal.jpg'), load('carbon_albedo.jpg', true), load('carbon_normal.jpg')]);
 foliage.wrapS = foliage.wrapT = THREE.ClampToEdgeWrapping;
-const tex = { asphaltA, asphaltN, asphaltR, barkA, barkN, alcA, alcN, foliage };
+const tex = { asphaltA, asphaltN, asphaltR, barkA, barkN, alcA, alcN, foliage, needA, needN, nomA, nomN, carA, carN };
 
 // ---------- scenes ----------
 const world = new THREE.Scene(), cabin = new THREE.Scene();
@@ -173,6 +174,9 @@ function frame() {
   U.uOpen.value += (site.open - U.uOpen.value) * Math.min(1, dt * 1.5);
   U.uWorldToCar.value.copy(carObj.matrixWorld).invert();
   U.uCabinDir.value.set(0, 0.55, -0.83).applyQuaternion(carObj.quaternion);
+  U.uHeadPos.value.set(0, 0.68, -2.35).applyMatrix4(carObj.matrixWorld);
+  U.uHeadDir.value.set(0, -0.07, -1).normalize().applyQuaternion(carObj.quaternion);
+  cockpit.glassMat.uniforms.uSpeed.value = Math.abs(car.u);
   W.sky.position.copy(camOut.position);
   rain.update(dt, car);
   cockpit.glassMat.uniforms.uWT.value = rain.wt;
@@ -199,7 +203,7 @@ function frame() {
   post.uniforms.tScene.value = rtScene.texture;
   post.uniforms.uBlur.value += (Math.min(1, Math.max(0, (sp - 14) / 30)) * 0.55 + (car.boosting ? 0.4 : 0) - post.uniforms.uBlur.value) * 0.1;
   post.uniforms.uBoost.value += ((car.boosting ? 1 : 0) - post.uniforms.uBoost.value) * 0.1;
-  post.uniforms.uExposure.value = 0.95 + (1 - U.uOpen.value) * 0.3;
+  post.uniforms.uExposure.value = 1.0 + (1 - U.uOpen.value) * 0.35;
   renderer.setRenderTarget(null); renderer.clear(); renderer.render(postScene, orth);
   audio.update(dt, car, rain);
   frames++;
@@ -227,6 +231,6 @@ window.OVERCAST = {
   setWiper(p) { rain.setPhase(p); },
   freeze(f = true) { frozen = f; },
   auto(a = true) { auto = a; },
-  stats() { const i = renderer.info; return { fps: Math.round(fps), s: Math.round(car.s), kmh: Math.round(car.u * 3.6), gear: car.gear, rpm: Math.round(car.rpm), boost: +car.boost.toFixed(2), drops: rain.n, calls: i.render.calls, tris: i.render.triangles, tier: tier.name, auto, trees: W.stats.trees, treeTris: W.stats.treeTris, terrainTris: W.stats.terrainTris }; },
+  stats() { const i = renderer.info; return { fps: Math.round(fps), s: Math.round(car.s), kmh: Math.round(car.u * 3.6), gear: car.gear, rpm: Math.round(car.rpm), boost: +car.boost.toFixed(2), drops: rain.n, calls: i.render.calls, tris: i.render.triangles, tier: tier.name, auto, trees: W.stats.trees, overhangs: W.stats.overhangs, treeTris: W.stats.treeTris, terrainTris: W.stats.terrainTris }; },
   car, T,
 };

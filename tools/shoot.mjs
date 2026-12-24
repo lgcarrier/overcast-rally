@@ -21,10 +21,10 @@ async function shot(name, w, h, q, setup, settle = 6, mobile = false) {
   console.log(name, ((Date.now() - t0) / 1000).toFixed(1) + 's', JSON.stringify(st));
   await ctx.close();
 }
-await shot('rally_cockpit', 1280, 720, '?q=high', () => { OVERCAST.hideTitle(); OVERCAST.setS(1838, { speed: 27, auto: true }); }, 8);
-await shot('rally_rain_wiper', 1280, 720, '?q=high', () => { OVERCAST.hideTitle(); OVERCAST.setS(1700, { speed: 20, auto: true }); OVERCAST.freeze(true); OVERCAST.setWiper(0.27); }, 10);
-await shot('rally_drift', 1280, 720, '?q=high', () => { OVERCAST.hideTitle(); OVERCAST.setDrift({}); }, 6);
-await shot('rally_mobile', 390, 844, '?q=mid', () => { OVERCAST.hideTitle(); OVERCAST.setS(300, { speed: 22, auto: true }); }, 6, true);
+await shot('v2_cockpit', 1280, 720, '?q=high', () => { OVERCAST.hideTitle(); OVERCAST.setS(1838, { speed: 27, auto: true }); }, 8);
+await shot('v2_rain_wiper', 1280, 720, '?q=high', () => { OVERCAST.hideTitle(); OVERCAST.setS(1700, { speed: 20, auto: true }); OVERCAST.freeze(true); OVERCAST.setWiper(0.27); }, 10);
+await shot('v2_drift', 1280, 720, '?q=high', () => { OVERCAST.hideTitle(); OVERCAST.setDrift({}); }, 6);
+await shot('v2_mobile', 390, 844, '?q=mid', () => { OVERCAST.hideTitle(); OVERCAST.setS(300, { speed: 22, auto: true }); }, 6, true);
 if (!only || only.includes('controls')) {
   const ctx = await browser.newContext({ viewport: { width: 960, height: 540 } }); const page = await ctx.newPage();
   page.on('pageerror', (e) => errs.push('controls: ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push('controls: ' + m.text()); });

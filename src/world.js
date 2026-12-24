@@ -141,6 +141,34 @@ function coniferGeometry(NT, NBmax, cross) {
   return g;
 }
 
+function overhangGeometry() {
+  const pos = [], nrm = [], uv = [], kind = [], idx = [];
+  const push = (p, n, u) => { pos.push(...p); nrm.push(...n); uv.push(...u); kind.push(1.2); return pos.length / 3 - 1; };
+  const NB = 11;
+  for (let b = 0; b < NB; b++) {
+    const t = b / (NB - 1), x0 = 0.04 + t * 0.78 + (R() - 0.5) * 0.04, y0 = -0.16 * t * t - R() * 0.02;
+    const side = (b % 2 ? 1 : -1) * (0.05 + R() * 0.12);
+    const L = 0.22 + R() * 0.2 + (1 - t) * 0.08;
+    let dv = [0.7, -0.3 - R() * 0.3, side * 3.2]; const dl = Math.hypot(...dv); dv = dv.map((q) => q / dl);
+    const p0 = [x0, y0, side * 0.2], p1 = [p0[0] + dv[0] * L, p0[1] + dv[1] * L, p0[2] + dv[2] * L];
+    const v0 = R() < 0.5 ? 0.5 : 0.0;
+    for (const roll of [0.75, -0.75]) {
+      const sx = -dv[2], sz = dv[0], sl = Math.hypot(sx, sz) || 1;
+      const wv = [sx / sl * Math.cos(roll), Math.sin(roll), sz / sl * Math.cos(roll)];
+      const wd = L * 0.42;
+      const Ld = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+      let n = [Ld[1] * wv[2] - Ld[2] * wv[1], Ld[2] * wv[0] - Ld[0] * wv[2], Ld[0] * wv[1] - Ld[1] * wv[0]];
+      const nl = Math.hypot(...n); n = n.map((q) => q / nl); if (n[1] < 0) n = n.map((q) => -q);
+      const i0 = push([p0[0] - wv[0] * wd * 0.35, p0[1] - wv[1] * wd * 0.35, p0[2] - wv[2] * wd * 0.35], n, [0.0, v0]);
+      push([p0[0] + wv[0] * wd * 0.35, p0[1] + wv[1] * wd * 0.35, p0[2] + wv[2] * wd * 0.35], n, [0.0, v0 + 0.5]);
+      push([p1[0] - wv[0] * wd, p1[1] - wv[1] * wd, p1[2] - wv[2] * wd], n, [0.5, v0]);
+      push([p1[0] + wv[0] * wd, p1[1] + wv[1] * wd, p1[2] + wv[2] * wd], n, [0.5, v0 + 0.5]);
+      idx.push(i0, i0 + 2, i0 + 1, i0 + 1, i0 + 2, i0 + 3);
+    }
+  }
+  return geo(pos, nrm, uv, idx, { aKind: { a: kind, n: 1 } });
+}
+
 function fernGeometry() {
   const pos = [], nrm = [], uv = [], idx = [];
   const F = 6;
@@ -209,7 +237,7 @@ export function buildWorld(scene, tex, tier) {
   const roadMat = roadMaterial(tex);
   const road = buildRoad(scene, roadMat);
   U.uBridge.value.set(T.bridge[0], T.bridge[1]);
-  stats.terrainTris = buildTerrain(scene, terrainMaterial(), tier.terrainStep);
+  stats.terrainTris = buildTerrain(scene, terrainMaterial(tex), tier.terrainStep);
 
   // trees
   const near = [], far = [], dens = tier.treeDensity;
@@ -217,13 +245,13 @@ export function buildWorld(scene, tex, tier) {
   for (let s = 0; s < LEN; s += 1) for (const side of [-1, 1]) {
     let n = dens; while (n > 0) {
       if (R() > n) break; n -= 1;
-      const d = side * (10.2 + Math.pow(R(), 1.5) * 52);
+      const d = side * (7.4 + Math.pow(R(), 1.6) * 50);
       const ss = s + R(); const p = at(ss);
       const x = p.x - p.tz * d, z = p.z + p.tx * d;
-      locate(x, z, -1, lo); if (lo.dist < 9.6) continue;
+      locate(x, z, -1, lo); if (lo.dist < 7.1) continue;
       if (onBridge(lo.s) && Math.abs(lo.d) < 22) continue;
       const y = heightAt(lo.s, lo.d, x, z) - 0.3;
-      const h = 12 + Math.pow(R(), 0.8) * 20;
+      const h = 17 + Math.pow(R(), 0.7) * 22;
       const it = { x, y, z, ry: R() * 6.28, sx: h * (0.85 + R() * 0.35), sy: h, s: ss, ad: Math.abs(lo.d) };
       (Math.abs(d) < 30 ? near : far).push(it);
     }
@@ -235,10 +263,25 @@ export function buildWorld(scene, tex, tier) {
   const treeMat = treeMaterial(tex);
   const gNear = coniferGeometry(tier.tiers, 8, true), gFar = coniferGeometry(Math.max(5, tier.tiers - 4), 6, false);
   inst(gNear, treeMat, near, scene); inst(gFar, treeMat, far, scene);
+  // overhanging limbs: heavy wet boughs reaching out over the road from the first row of trunks,
+  // leaving only a narrow luminous strip of overcast sky above the crown of the road
+  const gOver = overhangGeometry(), over = [];
+  for (const it of near) {
+    if (it.ad > 13.5 || R() > 0.8) continue;
+    const p = at(it.s), dx = p.x - it.x, dz = p.z - it.z;
+    const nOv = 1 + (R() < 0.55 ? 1 : 0);
+    for (let k = 0; k < nOv; k++) {
+      const reach = Math.max(3.2, it.ad - 1.6 - R() * 2.4);
+      const yA = it.y + Math.min(it.sy * 0.72, 5.5 + R() * 8 + k * 3.5);
+      over.push({ x: it.x, y: yA, z: it.z, ry: Math.atan2(-dz, dx) + (R() - 0.5) * 0.5, rz: (R() - 0.3) * 0.12, sx: reach, s: it.s });
+    }
+  }
+  inst(gOver, treeMat, over, scene);
+  stats.overhangs = over.length;
   stats.trees = near.length + far.length; stats.treeTris = near.length * gNear.index.count / 3 + far.length * gFar.index.count / 3;
 
   // undergrowth: ferns + sedge tufts on the verges
-  const fernMat = propMaterial({ map: tex.foliage, alpha: true, color: 0x7d8a6c });
+  const fernMat = propMaterial({ map: tex.foliage, alpha: true, color: 0x6a7658 });
   const ferns = [], grass = [];
   for (let s = 0; s < LEN; s += 0.5) for (const side of [-1, 1]) {
     if (R() > tier.fernDensity) continue;
