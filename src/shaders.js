@@ -22,6 +22,9 @@ export const U = {
   uReflPx: { value: new THREE.Vector2(1 / 512, 1 / 256) },
   uBridge: { value: new THREE.Vector2(-10, -10) },
   uWorldToCar: { value: new THREE.Matrix4() },
+  uLeftHand: { value: new THREE.Vector3() },
+  uRightHand: { value: new THREE.Vector3() },
+  uHelmet: { value: new THREE.Vector3() },
   uCabinDir: { value: new THREE.Vector3(0, 0.6, -0.8) },
   uHeadPos: { value: new THREE.Vector3() },
   uHeadDir: { value: new THREE.Vector3(0, 0, -1) },
@@ -493,20 +496,47 @@ export function paintMaterial(o = {}) {
 // ---------- cockpit interior: alcantara, paint, metal, gauges (canopy-opening lit) ----------
 export function interiorMaterial(o = {}) {
   const defines = {}; if (o.map) defines.USE_MAP_ = 1; if (o.nmap) defines.USE_NMAP = 1; if (o.emap) defines.USE_EMAP = 1; if (o.direct) defines.MAP_DIRECT = 1; if (o.lacquer) defines.LACQUER = 1;
+  if (o.ink) defines.GLOVE_INK = 1;
   return new THREE.ShaderMaterial({
     defines, side: o.side ?? THREE.DoubleSide, transparent: !!o.transparent,
-    uniforms: { ...U, map: { value: o.map || null }, nmap: { value: o.nmap || null }, emap: { value: o.emap || null },
+    uniforms: { ...U, ink: { value: o.ink || null }, map: { value: o.map || null }, nmap: { value: o.nmap || null }, emap: { value: o.emap || null },
       uColor: { value: new THREE.Color(o.color ?? 0x222222) }, uEmissive: { value: new THREE.Color(o.emissive ?? 0x000000) },
       uRough: { value: o.rough ?? 0.8 }, uMetal: { value: o.metal ?? 0 }, uRep: { value: new THREE.Vector2(...(o.rep || [1, 1])) }, uNs: { value: o.ns ?? 1 },
       uSheen: { value: o.sheen ?? 0 }, uMapAmt: { value: o.mapAmt ?? 1 }, uAO: { value: o.ao ?? 1 } },
     vertexShader: /* glsl */`
       uniform mat4 uWorldToCar;
       varying vec3 vWP, vN, vCP; varying vec2 vUv;
-      void main(){ vec4 wp = modelMatrix*vec4(position, 1.0); vWP = wp.xyz; vCP = (uWorldToCar*wp).xyz; vN = normalize((normalMatrix*normal)*mat3(viewMatrix)); vUv = uv;
+      #ifdef GLOVE_INK
+        attribute vec2 inkUV;
+        varying vec2 vInk;
+      #endif
+      void main(){
+        #ifdef GLOVE_INK
+          vInk = inkUV;
+        #endif
+        vec4 wp = modelMatrix*vec4(position, 1.0); vWP = wp.xyz; vCP = (uWorldToCar*wp).xyz; vN = normalize((normalMatrix*normal)*mat3(viewMatrix)); vUv = uv;
         gl_Position = projectionMatrix*(modelViewMatrix*vec4(position,1.0)); }`,
     fragmentShader: COMMON + /* glsl */`
       uniform sampler2D map, nmap, emap, tCabinView; uniform mat4 uWorldToCar; uniform vec3 uColor, uEmissive, uCabinDir; uniform float uRough, uMetal, uNs, uSheen, uMapAmt, uAO; uniform vec2 uRep;
       varying vec3 vWP, vN, vCP; varying vec2 vUv;
+      uniform vec3 uLeftHand, uRightHand, uHelmet;
+      #ifdef GLOVE_INK
+        uniform sampler2D ink;
+        varying vec2 vInk;
+      #endif
+
+      // Approximate solid angle of nearby forms facing the surface. Account
+      // for the moving hands and helmet even when they're outside the crop.
+      float block(vec3 N, vec3 centre, float radius){
+        vec3 v = centre - vCP;
+        float inv = inversesqrt(max(0.00001, dot(v,v)));
+        float coverage = min(1.,radius*inv);
+        return coverage*coverage*smoothstep(-0.24,0.8,dot(N,v)*inv);
+      }
+      float aperture(vec2 p, vec2 halfSize, float blur){
+        vec2 edge = halfSize - abs(p);
+        return smoothstep(-blur,blur,edge.x)*smoothstep(-blur,blur,edge.y);
+      }
       void main(){
         vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
         vec2 uv = vUv*uRep;
@@ -516,13 +546,19 @@ export function interiorMaterial(o = {}) {
           vec3 det = clamp(tx/avg, vec3(0.32), vec3(1.82));
           #ifdef MAP_DIRECT
             det = tx;
+          #else
+            rough = clamp(rough - (dot(det, vec3(0.333)) - 1.0)*0.15*uMapAmt, 0.03, 1.0);
           #endif
           alb *= mix(vec3(1.0), det, uMapAmt);
-          rough = clamp(rough - (dot(det, vec3(0.333)) - 1.0)*0.15*uMapAmt, 0.03, 1.0);
         #endif
         #ifdef USE_NMAP
           vec3 tn = texture(nmap, uv).xyz*2.0 - 1.0; tn.xy *= uNs*0.56;
           n = perturbN(n, vWP, uv, normalize(tn));
+        #endif
+        #ifdef GLOVE_INK
+          vec4 print = texture(ink,vInk);
+          alb = mix(alb,print.rgb*(0.77+alb*0.5),print.a);
+          rough = mix(rough,0.56,print.a);
         #endif
         // Integrate a broad windshield, open side lights and reflected light off
         // the charcoal trim. Window positions stay fixed in the car through turns.
@@ -540,39 +576,63 @@ export function interiorMaterial(o = {}) {
         float ledge = smoothstep(0.72,0.86,vCP.y)*(1.0-smoothstep(0.88,0.97,vCP.y));
         float seat = distance(vec2(abs(vCP.x),vCP.z),vec2(0.69,-0.89));
         ao *= 1.0-ledge*(0.40*(1.0-smoothstep(0.02,0.12,seat))+0.50*smoothstep(0.91,1.04,-vCP.z));
+        float shade = block(N,uLeftHand,0.051)+block(N,uRightHand,0.051)
+          + block(N,uHelmet,0.148)+block(N,vec3(-0.37,0.91,-0.415),0.079);
+        ao *= max(0.36,1.-0.63*shade);
+        // Overcast fill, brighter at the header and side openings, with
+        // softer, warmer light returning from the lower half of the cabin.
         float up = max(0.0, N.y);
-        float wrap = clamp(0.45 + 0.55*dot(n, uCabinDir), 0.0, 1.0);
-        float side = max(0.0, abs(N.x)*0.72+N.y*0.35);
-        vec3 irr = sky*(0.081 + 0.39*wrap*wrap + 0.28*up + 0.21*side*side);
-        irr += vec3(0.034, 0.038, 0.03)*(1.0-up);
+        float wrap = clamp(0.39 + 0.61*dot(n, uCabinDir), 0.0, 1.0);
+        float side = max(0.0, abs(N.x)*0.82+N.y*0.32);
+        float skylight = smoothstep(0.78,1.20,vCP.y);
+        // Cool shafts of skylight through breaks in the trees slide over
+        // the nearest surfaces as the car passes the same world-space canopy.
+        float canopy = (dapple(vWP)-0.5)*(1.-0.68*uOpen);
+        float sideKey = (0.23 + 0.24*skylight)*(1.+0.65*canopy);
+        sky *= 1.0 + 0.26*canopy;
+        vec3 irr = sky*(0.051 + 0.51*wrap*wrap + 0.25*up + sideKey*side*side);
+        irr += vec3(0.041,0.038,0.031)*(1.0-up);
         vec3 diff = alb*irr*ao;
-        // Broad, rough reflections pick up the sky aperture and its dark rubber seal.
+
         float NoV = clamp(dot(n, V), 0.0, 1.0);
         vec3 F0 = mix(vec3(0.036), alb, uMetal);
         vec3 F = F0 + (max(vec3(1.0 - rough), F0) - F0)*pow(1.0 - NoV, 5.0);
         float gloss = pow(1.0 - rough, 2.0);
-        float blur = 0.016 + 0.43*rough*rough;
-        vec3 d = normalize(R + vec3(0.0, 0.0, -0.001));
-        float windscreen = (1.0-smoothstep(0.29-blur, 0.29+blur, abs(d.y-0.14)))
-                         * (1.0-smoothstep(0.56-blur, 0.56+blur, abs(d.x+0.58*vCP.x)))*step(d.z,0.0);
-        float windows = smoothstep(0.65-blur,0.65+blur,abs(d.x))
-                      * (1.0-smoothstep(0.36-blur,0.36+blur,abs(d.y-0.08)));
-        float light = 0.28*windows + 0.6*windscreen + 0.28*max(0.0,d.y);
-        vec3 env = vec3(0.027,0.029,0.027) + sky*light;
+        // Parallax-correct reflections. Intersect the reflected ray with the
+        // raked windscreen and a side pane, then soften by angular roughness.
+        float blur = 0.009 + 0.58*rough*rough;
+        float slope = 1.43*R.y-R.z;
+        float tf = max(0.02, vCP.z+1.06-1.43*(vCP.y-0.878))/max(slope,0.01);
+        vec3 front = vCP+tf*R;
+        float windscreen = aperture(front.xy-vec2(0.,1.14),vec2(0.685,0.26),
+          blur*(0.27+tf))*smoothstep(0.01,0.12,slope);
+        float ts = max(0.015,0.76-sign(R.x)*vCP.x)/max(0.01,abs(R.x));
+        vec3 pane = vCP+ts*R;
+        float windows = aperture(pane.zy-vec2(0.02,1.16),vec2(0.81,0.218),
+          (0.033+blur)*(0.28+ts))*smoothstep(0.025,0.19,abs(R.x));
+        windows *= smoothstep(-0.86,-0.78,pane.z-1.3*(pane.y-0.94));
+        float rear = aperture(R.xy-vec2(0.,0.06),vec2(0.30,0.094),blur)*smoothstep(0.7,0.94,R.z);
+        float panel = 0.36*windows + 0.78*windscreen + 0.095*rear;
+        vec3 env = vec3(0.015,0.016,0.017) + sky*(panel+0.042*max(0.,R.y));
         #ifdef LACQUER
-          // A compressed live view of the stage across the polished visor.
-          vec2 viewUV = clamp(vec2(0.5 + 0.73*d.x + 0.35*vCP.x, 0.49 + 0.94*d.y),0.025,0.975);
-          vec3 stage = texture(tCabinView, viewUV).rgb*0.34;
-          stage += texture(tCabinView,viewUV+vec2(0.006,0.014)).rgb*0.33;
-          stage += texture(tCabinView,viewUV-vec2(0.006,0.014)).rgb*0.33;
+          // Helmet clear coat and smoke-tinted visor share the moving stage.
+          // Off-axis light is broad, with a narrow catch along the roof seal.
+          vec2 viewUV = clamp(vec2(0.5+0.63*front.x,0.49+1.52*(front.y-1.14)),0.025,0.975);
           float glass = 1.0-smoothstep(0.11,0.19,uRough);
-          env = mix(0.24*env, 0.016*sky + stage*(0.9+glass*4.1), windscreen);
-          env += sky*glass*windows*0.085;
+          vec2 smear = vec2(0.012,0.022)*(1.-glass*0.86);
+          vec3 stage = texture(tCabinView,viewUV).rgb*0.40;
+          stage += texture(tCabinView,viewUV+smear).rgb*0.30;
+          stage += texture(tCabinView,viewUV-smear).rgb*0.30;
+          float trim = smoothstep(1.20,1.41,pane.y+0.04*pane.z);
+          vec2 sideUV = vec2(0.5+sign(R.x)*0.42+0.04*pane.z,clamp(0.46+0.75*(pane.y-1.1),0.16,0.92));
+          vec3 trees = 0.5*(texture(tCabinView,sideUV).rgb+texture(tCabinView,sideUV+0.035).rgb);
+          env = mix(env*(0.65+0.65*trim),stage*(1.65+glass*3.35)+0.037*sky,windscreen);
+          env += (sky*(0.19+1.12*trim)+trees*1.15)*windows;
         #endif
-        vec3 spec = F*env*ao*(0.15+0.85*gloss);
-        spec += F*sky*ao*pow(max(dot(R, vec3(0.0,0.55,-0.83)),0.0),4.0+72.0*gloss)*(0.12+0.83*gloss);
+        vec3 spec = F*env*ao*(0.13+1.15*gloss);
+        spec += F*sky*ao*pow(max(dot(R,vec3(0.0,0.55,-0.83)),0.0),6.0+72.0*gloss)*(0.10+0.84*gloss);
         float sheen = pow(1.0 - NoV, 3.0)*uSheen;
-        vec3 col = diff*(1.0 - uMetal*0.81) + spec + sky*ao*sheen*0.059*(0.36 + alb) + uEmissive;
+        vec3 col = diff*(1.0-uMetal*0.86) + spec + sky*ao*sheen*(0.039+0.066*wrap)*(0.36+alb) + uEmissive;
         #ifdef USE_EMAP
           col += texture(emap, vUv).rgb*1.6;
         #endif
@@ -769,7 +829,8 @@ export function postMaterial(contacts) {
   return new THREE.ShaderMaterial({
     defines: contacts ? { CABIN_CONTACTS: 1 } : {},
     depthTest: false, depthWrite: false,
-    uniforms: { tDepth: { value: null }, uDepth: { value: new THREE.Vector3() }, tScene: { value: null }, uBlur: { value: 0 }, uFocus: { value: new THREE.Vector2(0.5, 0.58) }, uExposure: { value: 1.0 }, uTime: { value: 0 }, uAspect: { value: 1 }, uBoost: { value: 0 }, uFade: { value: 0 } },
+    uniforms: { uPalm: {value:new THREE.Vector3()}, uTravel: {value:new THREE.Vector2()},
+      tDepth: { value: null }, uDepth: { value: new THREE.Vector3() }, tScene: { value: null }, uBlur: { value: 0 }, uFocus: { value: new THREE.Vector2(0.5, 0.58) }, uExposure: { value: 1.0 }, uTime: { value: 0 }, uAspect: { value: 1 }, uBoost: { value: 0 }, uFade: { value: 0 } },
     vertexShader: FSV,
     fragmentShader: /* glsl */`
       uniform sampler2D tScene; uniform float uBlur, uExposure, uTime, uAspect, uBoost, uFade; uniform vec2 uFocus; varying vec2 vUv;
@@ -781,6 +842,8 @@ export function postMaterial(contacts) {
       vec3 srgb(vec3 c){ return mix(c*12.92, 1.055*pow(c, vec3(1.0/2.4)) - 0.055, step(0.0031308, c)); }
       #ifdef CABIN_CONTACTS
         uniform sampler2D tDepth;
+        uniform vec3 uPalm;
+        uniform vec2 uTravel;
         uniform vec3 uDepth; // near, far, cot(half vertical FOV)
         float depthAt(vec2 uv){
           float z = texture(tDepth,uv).r;
@@ -791,8 +854,7 @@ export function postMaterial(contacts) {
         float horizon(float dz, float r){
           return dz*inversesqrt(r*r+dz*dz)*(1.0-smoothstep(0.017,0.064,abs(dz)));
         }
-        float contact(vec2 uv){
-          float z = depthAt(uv);
+        float contact(vec2 uv, float z){
           vec2 px = 1.0/vec2(textureSize(tDepth,0));
           float metric = 2.0*z*px.y/uDepth.z;
           float sum = 0.;
@@ -813,7 +875,23 @@ export function postMaterial(contacts) {
         vec4 s = texture(tScene, vUv);
         vec3 c = s.rgb;
         #ifdef CABIN_CONTACTS
-          if(s.a<0.1) c *= contact(vUv);
+          if (s.a<0.1) {
+            float z = depthAt(vUv);
+            // Keep the road and displays sharp. Limit the shutter to the
+            // hand and cuff in eye space, tapering away towards the elbow.
+            if (dot(uTravel,uTravel)>1e-7) {
+              vec2 xy = (vUv*2.-1.)*vec2(uAspect,1.)*z/uDepth.z;
+              float weight = 1.-smoothstep(0.074,0.193,distance(vec3(xy,-z),uPalm));
+              if (weight>0.) {
+                for (int i=1;i<=3;i++){
+                  vec2 d = uTravel*weight*float(i)/6.;
+                  c += texture(tScene,vUv+d).rgb + texture(tScene,vUv-d).rgb;
+                }
+                c /= 7.;
+              }
+            }
+            c *= contact(vUv,z);
+          }
         #endif
         // speed blur on the world only (cabin pixels carry alpha 0)
         vec2 dir = vUv - uFocus;

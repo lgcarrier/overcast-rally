@@ -53,9 +53,16 @@ function measure() {
   while (demo.odo < 2*LEN && seconds < 200) {
     demo.step(ap.drive(demo));
     gears.add(demo.gear);
-    for (const key of ['turbo', 'scrub', 'throttle', 'brake', 'frontSplit', 'drift', 'gravel', 'liftOff', 'splash']) {
+    for (const key of ['turbo', 'scrub', 'throttle', 'brake', 'frontSplit', 'drift', 'gravel', 'liftOff', 'splash',
+      'brakePressure', 'throttlePlate', 'wheelspin', 'slideCharge', 'boost']) {
       assert(demo[key] >= 0 && demo[key] <= 1, 'invalid ' + key);
     }
+    let weight = 0;
+    for (const tyre of demo.tyres) {
+      assert(tyre.load >= 0 && Math.hypot(tyre.fx, tyre.fy) <= tyre.limit + 1e-6);
+      weight += tyre.load;
+    }
+    assert(Math.abs(weight - 1300 * 9.81) < 1e-6, 'Load transfer must preserve total weight');
     assert(Number.isFinite(demo.rpm + demo.roll + demo.pitch + demo.bumpV));
     seconds += DT;
     if (!lap && demo.odo >= LEN) lap = seconds;
@@ -76,8 +83,13 @@ const baseline = {
   launch: 5.383, distance: 43.446, coastLoss: 3.418, tapOffset: 0.912,
   lap: 85.183, seconds: 166.742, peakD: 3.316, peakSlip: 0.567,
 };
+// Same inputs with the axle-based 1300 kg model at e9215d6.
+const rally = {
+  launch: 3.73, distance: 39.40, coastLoss: 10.38, tapOffset: 0.229,
+  lap: 83.37, seconds: 163.99, peakD: 2.67, peakSlip: 0.211,
+};
 const observed = measure();
-console.table([['previous', baseline], ['rally', observed]].map(([tune, row]) => ({
+console.table([['original', baseline], ['rally', rally], ['four tyres', observed]].map(([tune, row]) => ({
   tune, '0–100 s': row.launch.toFixed(2), '100–0 m': row.distance.toFixed(2),
   '2s coast Δ km/h': row.coastLoss.toFixed(2), '100ms tap m': row.tapOffset.toFixed(3),
   'lap 1 s': row.lap.toFixed(2), '2 laps s': row.seconds.toFixed(2),

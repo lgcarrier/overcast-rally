@@ -236,6 +236,10 @@ function finishGlove(points, faces, seams, materials) {
   const surface = new THREE.BufferGeometry().setFromPoints(points);
   const uv = points.flatMap(p => [(p.x + 0.48*p.z)*7, (p.y - 0.7*p.z)*7]);
   surface.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  // Project the silkscreen once in the flat of the knuckles. It must stay
+  // on the same leather through both the thumb movement and the wrist bend.
+  surface.setAttribute('inkUV',new THREE.Float32BufferAttribute(points.flatMap(p =>
+    [(p.x+0.022)/0.08, 1-(p.z*0.68-p.y*0.73+0.007)/0.08]),2));
   surface.setIndex(indices.flat());
   let offset = 0;
   indices.forEach((idx,i) => {
@@ -258,7 +262,9 @@ function finishGlove(points, faces, seams, materials) {
   return group;
 }
 
-export function driverGlove(M) {
+// Subdivide the two poses with identical topology, including the bindings.
+// Uncurl the fingers by lengthening their bend radius at constant arc length.
+function gripPose(M, open) {
   const points = [], faces = [], seams = [];
   const point = (x,y,z) => points.push(new THREE.Vector3(x,y,z).multiplyScalar(0.001)) - 1;
   const bridge = (a,b,material) => a.forEach((p,j) => {
@@ -271,8 +277,8 @@ export function driverGlove(M) {
   const palm = [
     [31, 0, 6, 13, 43, 0], [30,-1,13,15,44,2], [26,-2,19,17,45,4],
     [23,-3,26,20,45,6], [21,-6,35,23,44,10], [19,-12,45,26,40,13],
-    [17,-23,57,28,37,17], [18,-34,68,28,30,21], [19,-44,74,24,24,24],
-    [19,-52,80,25,21,26],
+    [17,-23,57,29,37,17], [18,-34,68,30,31,21], [19,-44,74,27,26,24],
+    [19,-52,80,28,24,26],
   ].map(([x,y,z,r,w,c],i) => range(20).map(j => {
     if (i>2 && i<6 && j>6 && j<12) return null; // open thumb socket
     const a = j*Math.PI/10, t = Math.sin(a);
@@ -281,12 +287,13 @@ export function driverGlove(M) {
     const arc = (w*f)**2/350 * Math.max(0,1-i/6);
     const tendon = Math.max(0,u)*Math.cos(Math.PI*(j+1))*Math.max(0,1-i/7);
     const knuckle = Math.max(0,t)**3*Math.max(0,1-i/8);
-    return point(x+r*u-arc+tendon*2.6 + knuckle*(u*12-4), y+w*f, z+c*f+knuckle*2);
+    return point(x+r*u-arc+tendon*3.45 + knuckle*(u*12-4), y+w*f, z+c*f+knuckle*2);
   }));
   for (let i=0;i<palm.length-1;i++) {
     bridge(palm[i],palm[i+1], j => {
       if (i>=2 && i<6 && j>=6 && j<12) return -1;
       if (j>=(i<6 ? 6 : 9) && j<14) return 1;
+      if (i >= 1 && i <= 3 && (j < 3 || j >= 17)) return i === 2 ? 2 : 5;
       return j<4 && i>=4 ? 5 : 0;
     });
   }
@@ -300,12 +307,16 @@ export function driverGlove(M) {
   for (const [x,y,z,w,h,roll,skew] of [
     [3,3,40,33,20,0.16,-6], [-7,9,38,24,18,0.36,-4],
     [-14,13,34,18,16,0.51,-2], [-19,15,29,15,14,0.74,-1],
-    [-23.5,16,20.5,14,13,1.02,0], [-26,14,14,12,12,1.32,0],
-    [-28,11,8,11,10,1.56,0], [-28,10,4,7,7,1.65,0],
+    [-24,16,21,15,14,1.02,0], [-27,14,14,14,13,1.32,0],
+    [-29,12,8,13,11,1.56,0], [-30,11,3,11,10,1.65,0], [-30,11,0,7,6,1.8,0],
   ]) {
     const loop = range(20).map(j => {
       const a = -(j+2)*Math.PI/10, u = Math.cos(a), v = Math.sin(a);
-      return point(x - Math.sin(roll)*h*v, y+w*u+skew*v, z+Math.cos(roll)*h*v);
+      // Swing the thumb pad back around the saddle to clear the rim.
+      const theta = open ? 1.04 * THREE.MathUtils.smoothstep(thumb.length, 1, 7) : 0;
+      const dx = x - Math.sin(roll)*h*v, dz = z + Math.cos(roll)*h*v - 40;
+      return point(dx*Math.cos(theta)+dz*Math.sin(theta), y+w*u+skew*v+theta*4,
+        40+dz*Math.cos(theta)-dx*Math.sin(theta));
     });
     bridge(thumb.at(-1),loop,j => j<13 || j>=19 ? 1 : 0);
     thumb.push(loop);
@@ -318,14 +329,15 @@ export function driverGlove(M) {
   for (let f=0; f<4; f++) {
     const j = 24-f*2, k = 6+f*2;
     let row = [base[j%20],base[(j-1)%20],base[(j-2)%20],web[f+1],base[k+2],base[k+1],base[k],web[f]];
-    const tip = [2.18,2.34,2.24,2.06][f], width = [11.9,12,11.6,10.2][f];
+    const tip = [2.17,2.40,2.21,1.90][f], width = [11.9,12,11.6,10.2][f];
     for (const [a,rad,r] of [[-0.04,31,1],[-0.47,32,1],[-1.02,32,0.96],
       [-1.56,32,0.96],[-tip+0.31,30,0.93],[-tip,28,0.84],[-tip-0.15,27,0.55]]) {
       const loop = range(8).map(i => {
         const phase = (1-i)*Math.PI/4;
-        const y = [33,11,-10,-30][f]*(1+a*0.036)+Math.sin(phase)*width*r;
-        const d = rad+Math.cos(phase)*width*r;
-        return point(d*Math.cos(a)-y*y/350,y,d*Math.sin(a));
+        const k = open ? [0.30,0.36,0.44,0.54][f] : 1;
+        const y = [33,11,-10,-30][f]*(1+a*(open ? -0.044 : 0.036))+Math.sin(phase)*width*r;
+        const d = rad/k+Math.cos(phase)*width*r;
+        return point(rad+d*Math.cos(a*k)-rad/k-y*y/350,y,d*Math.sin(a*k));
       });
       bridge(row,loop,i=>a<-1.5 || (i>=3 && i<=6) ? 1 : 0);
       row=loop;
@@ -336,7 +348,7 @@ export function driverGlove(M) {
   // Flared cuff with gathered wrist, bound hem and a woven red pull tab.
   // The last ring turns back into the sleeve to hide the lining at full lock.
   const cuff = [palm.at(-1)];
-  for (const [s,r,fold] of [[6,26,1.3],[12,27,1.8],[18,26,1.3],[26,30,2.6],[33,30,2.2],
+  for (const [s,r,fold] of [[6,29,1.5],[12,30,1.8],[18,29,1.6],[26,33,2.8],[33,32,2.4],
     [42,32,1.5],[58,35,1.8],[71,38,1.2],[76,39,0.9],[81,39,0.6],[87,40,0.45],
     [104,43,0.4],[111,45,0.1],[115,45,0],[116,42,0],[113,36,0],[108,30,0]]) {
     const row = range(20).map(j => {
@@ -349,17 +361,37 @@ export function driverGlove(M) {
     bridge(cuff.at(-1),row,j => {
       if (s>=115) return 2;
       if (s===111) return 3;
-      if (s===81 && j>=1 && j<6) return 4;
-      if ((s===87 && j>=1 && j<5) || (j>=9 && j<12)) return 1;
-      return j<4 || s===12 || s===18 ? 5 : 0;
+      if (s===81 || s===76 && j>=2 && j<7) return 4;
+      if (s === 87 || s === 71 || (s===104 && (j<2 || j>=18))) return 2;
+      if (j>=9 && j<12 || s === 18) return 1;
+      if (s===12 || s===26) return 2;
+      return j<4 ? 5 : 0;
     });
     cuff.push(row);
   }
   close(cuff.at(-1),2);
   const thenar = [...palm.slice(6),...cuff.slice(1,-4)].map(row=>row[9]).reverse();
-  seams.push([[...palm,...cuff.slice(1,-4)].map(row=>row[4]),0.00082],
-    [[...thenar,...thumb.slice(1).map(row=>row[13])],0.00092]);
+  seams.push([[...palm.slice(5),...cuff.slice(1,6)].map(row=>row[4]),0.00054],
+    [[...thenar,...thumb.slice(1).map(row=>row[13])],0.0007],
+    [[...palm,...cuff.slice(1,7)].map(row=>row[17]),0.00061],
+    [palm[3].slice(16).concat(palm[3].slice(0,5)),0.00066],
+    [cuff[6].concat(cuff[6][0]),0.00057]);
   return finishGlove(points,faces,seams,[M.driverLeather,M.driverGrip,M.glovePad,M.stitch,M.suitRed,M.driverStretch]);
+}
+
+export function driverGlove(M, articulated = false) {
+  const grip = gripPose(M, false);
+  if (articulated) {
+    const free = gripPose(M, true);
+    const poses = [];
+    free.traverse(m => { if (m.isMesh) poses.push(m.geometry.attributes); });
+    grip.traverse(m => {
+      if (!m.isMesh) return;
+      const {position, normal} = poses.shift();
+      m.geometry.userData.free = {position, normal};
+    });
+  }
+  return grip;
 }
 
 // Precompute the two weights per vertex once. The grip is rigid and the
@@ -370,20 +402,35 @@ export function wristFlex(glove) {
     if (!m.isMesh) return;
     const {position,normal} = m.geometry.attributes;
     position.setUsage(THREE.DynamicDrawUsage); normal.setUsage(THREE.DynamicDrawUsage);
-    const skin = [];
+    const skin = [], fingers = [];
+    const open = m.geometry.userData.free?.position;
     for (let i=0;i<position.count;i++) {
-      const p = new THREE.Vector3().fromBufferAttribute(position,i).sub(wrist);
-      const weight = THREE.MathUtils.smoothstep(p.dot(forearm),-0.034,0.040);
-      if (weight) skin.push({i,p,n:new THREE.Vector3().fromBufferAttribute(normal,i),weight});
+      const p = new THREE.Vector3().fromBufferAttribute(position,i);
+      const weight = THREE.MathUtils.smoothstep(_v.copy(p).sub(wrist).dot(forearm),-0.034,0.040);
+      // The piping crosses both regions. Keep the carpal end on the wrist
+      // even if re-sampling the longer, open seam changed its vertex spacing.
+      if (weight) skin.push({i,p:p.sub(wrist),n:new THREE.Vector3().fromBufferAttribute(normal,i),weight});
+      else if (open && _v.fromBufferAttribute(open,i).distanceToSquared(p)>1e-16) {
+        const lead = THREE.MathUtils.clamp(4*p.y,-0.13,0.13);
+        fingers.push({i,p,n:new THREE.Vector3().fromBufferAttribute(normal,i),lead});
+      }
     }
-    parts.push({position,normal,skin});
+    parts.push({position,normal,skin,fingers,open,openN:m.geometry.userData.free?.normal});
   });
   const last = new THREE.Vector3();
-  return {wrist, aim(direction) {
-    if (last.distanceToSquared(direction)<1e-8) return;
+  let previous = 0;
+  return {wrist, aim(direction, release = 0) {
+    if (last.distanceToSquared(direction)<1e-8 && previous === release) return;
     last.copy(direction);
     bend.setFromUnitVectors(forearm,direction);
-    for (const {position,normal,skin} of parts) {
+    for (const {position,normal,skin,fingers,open,openN} of parts) {
+      if (release !== previous) for (const {i,p,n,lead} of fingers) {
+        const extend = release+lead*4*release*(1-release);
+        _v.copy(p).lerp(_t.fromBufferAttribute(open,i),extend);
+        _n.copy(n).lerp(_t.fromBufferAttribute(openN,i),extend).normalize();
+        position.setXYZ(i,_v.x,_v.y,_v.z);
+        normal.setXYZ(i,_n.x,_n.y,_n.z);
+      }
       for (const {i,p,n,weight} of skin) {
         _v.copy(p).applyQuaternion(bend).lerp(p,1-weight).add(wrist);
         _n.copy(n).applyQuaternion(bend).lerp(n,1-weight).normalize();
@@ -392,6 +439,7 @@ export function wristFlex(glove) {
       }
       position.needsUpdate = normal.needsUpdate = true;
     }
+    previous = release;
   }};
 }
 
@@ -413,6 +461,31 @@ export function racingSleeve(M) {
     mesh(sweep(pts,{r:0.0012,seg:38,rad:6}),M.glovePad,sleeve);
   }
   return batchRigid(sleeve);
+}
+
+// Matching die-cut knuckle reinforcements and the two-peak team mark.
+export function gloveInk() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  const g = c.getContext('2d');
+  g.scale(6.4,6.4);
+  const shape = (color,points) => {
+    g.fillStyle = color; g.beginPath();
+    for (const [x,y] of points) g.lineTo(x,y);
+    g.closePath(); g.fill();
+  };
+  shape('#36393d',[[17,20],[29,14],[65,20],[61,24],[28,18]]);
+  shape('#ae1720',[[22,23],[30,19],[61,25],[57,27],[30,22]]);
+  g.translate(41,37);
+  g.rotate(0.13);
+  g.scale(0.81,0.81);
+  shape('#242629',[[-18,6],[-6,-9],[-1,-3],[-4,1],[-6,-2],[-12,6]]);
+  shape('#242629',[[-8,6],[5,-11],[18,6],[12,6],[5,-4],[-2,6]]);
+  shape('#ba1719',[[1,6],[5,0],[9,6]]);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
 }
 
 // ---------- canvas textures ----------

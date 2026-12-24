@@ -4,9 +4,10 @@
 import { dashboard, instruments, drawGauges, wheelRim } from './instruments.js';
 import * as THREE from 'three';
 import { Driver, helmet } from './driver.js';
-import { interiorMaterial as IM, paintMaterial, glassMaterial, sideGlassMaterial, GLASS } from './shaders.js';
-import { sweep, roundedBox, lathe, blob, mesh, noteGlove, driverGlove, wristFlex, racingSleeve, batchRigid, paceNoteTexture, helmetTexture } from './cockpit_geo.js';
+import { U, interiorMaterial as IM, paintMaterial, glassMaterial, sideGlassMaterial, GLASS } from './shaders.js';
+import { sweep, roundedBox, lathe, blob, mesh, noteGlove, driverGlove, gloveInk, wristFlex, racingSleeve, batchRigid, paceNoteTexture, helmetTexture } from './cockpit_geo.js';
 
+const {smoothstep} = THREE.MathUtils;
 const lerp = (a, b, t) => a + (b - a) * t;
 export function glassPoint(u, v, o = new THREE.Vector3()) {
   const x = (u - 0.5) * lerp(1.46, 1.26, v);
@@ -73,7 +74,7 @@ function gridGeometry(nu, nv, fn) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx); g.computeVertexNormals(); return g;
 }
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _y = new THREE.Vector3(0, 1, 0);
+const _inv = new THREE.Quaternion(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _y = new THREE.Vector3(0, 1, 0);
 function between(m, a, b, keepScale = false) { // orient a unit-Y mesh from a to b
   const d = _a.subVectors(b, a), L = d.length();
   m.position.copy(a); m.quaternion.setFromUnitVectors(_y, d.normalize()); m.scale.set(1, L, 1);
@@ -116,14 +117,15 @@ export class Cockpit {
     this.interior = new THREE.Group(); this.exterior = new THREE.Group();
     const I = this.interior, E = this.exterior;
     const fab = (color, o = {}) => IM({ map: tex.nomA, nmap: tex.nomN, color, rough: 0.9, rep: [1.2, 1.2], ns: 1.3, sheen: 1.0, mapAmt: 0.5, ...o });
+    const ink = gloveInk();
     const M = this.M = {
       dash: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x55575a, rough: 0.94, rep: [6, 3], ns: 0.95, sheen: 1.3, mapAmt: 0.54 }),
       suede: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x222225, rough: 0.97, rep: [1, 1], ns: 1.5, sheen: 0.8 }),
       glove: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x979f9b, rough: 0.91, rep: [1.04, 0.81], ns: 0.8, sheen: 0.44, mapAmt: 0.35 }),
-      driverLeather: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x929895, rough: 0.85, ns: 1.22, sheen: 0.53, mapAmt: 0.49 }),
-      driverGrip: IM({ map: tex.nomA, nmap: tex.nomN, color: 0x565c5e, rough: 0.76, ns: 0.54, sheen: 0.25, mapAmt: 0.24 }),
-      driverStretch: IM({ map: tex.nomA, nmap: tex.alcN, color: 0x818987, rough: 0.94, ns: 1.12, sheen: 0.48, mapAmt: 0.35 }),
-      glovePad: IM({ map: tex.carA, color: 0x34363b, rough: 0.55, rep: [3, 3], mapAmt: 0.25, sheen: 0.3 }),
+      driverLeather: IM({ ink, map: tex.alcA, nmap: tex.alcN, color: 0xb2b1a9, rough: 0.85, ns: 1.22, sheen: 0.53, mapAmt: 0.49 }),
+      driverGrip: IM({ map: tex.nomA, nmap: tex.nomN, color: 0x424344, rough: 0.76, ns: 0.54, sheen: 0.25, mapAmt: 0.24 }),
+      driverStretch: IM({ ink, map: tex.nomA, nmap: tex.alcN, color: 0x8c908e, rough: 0.94, ns: 1.12, sheen: 0.48, mapAmt: 0.35 }),
+      glovePad: IM({ map: tex.carA, color: 0x28292c, rough: 0.66, rep: [3, 3], mapAmt: 0.25, sheen: 0.3 }),
       stitch: IM({ color: 0xb5b19b, rough: 0.84, sheen: 0.3 }),
       suit: fab(0x262a33),
       suitCo: fab(0x2c313c),
@@ -177,24 +179,59 @@ export class Cockpit {
 
     dashboard(I, M, tex, gridGeometry);
     // coiled intercom cable from the dash to the co-driver's helmet jack
-    this.intercom = new THREE.Mesh(sweep(helix([0.26, 0.69, -0.52], [0.31, 0.93, -0.12], 0.008, 42), { seg: 700, rad: 5, r: 0.0019, vRep: 30 }), M.rubber); I.add(this.intercom);
+    this.intercom = new THREE.Mesh(sweep(helix([0.323, 0.675, -0.45], [0.31, 0.93, -0.12], 0.008, 42), { seg: 700, rad: 5, r: 0.0019, vRep: 30 }), M.rubber); I.add(this.intercom);
 
     // ---------- roll cage: satin charcoal tube, SFI foam padding, gussets ----------
-    const tube = (pts, r, mat, seg = 48) => { const m = new THREE.Mesh(sweep(pts, { seg, rad: 16, r, vRep: 4 }), mat); I.add(m); return m; };
-    const pad = (pts, mat = M.foam) => tube(pts, (t, a) => 0.035 + 0.0016 * Math.exp(-((a - Math.PI) ** 2) / 0.015) + 0.0008 * Math.sin(t * 60), mat, 40);
+    const frame = new THREE.Group();
+    const tube = (pts, r, mat, seg = 48) => { const m = new THREE.Mesh(sweep(pts, { seg, rad: 16, r, vRep: 4 }), mat); frame.add(m); return m; };
+    const pad = (pts, bands = [0.06,0.5,0.94]) => {
+      const curve = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p)));
+      // Radius rolls in at the ends to cover the exposed end of the foam.
+      tube(curve, (t,a) => {
+        const fold = 0.0016*Math.exp(-((a-Math.PI)**2)/0.015);
+        return 0.020 + smoothstep(Math.min(t,1-t),0,0.027)*(0.015+fold+0.00045*Math.sin(t*56));
+      }, M.foam, 64);
+      for (const t of bands) {
+        const cinch = new THREE.Group();
+        cinch.position.copy(curve.getPointAt(t));
+        cinch.quaternion.setFromUnitVectors(_y,curve.getTangentAt(t));
+        frame.add(cinch);
+        mesh(lathe([[0.034,-0.007],[0.036,-0.007],[0.037,-0.006],[0.037,0.006],
+          [0.036,0.007],[0.034,0.007]],32), M.dark, cinch);
+        mesh(roundedBox(0.009,0.014,0.005,0.0014,1),M.anod,cinch,[0,0,0.037]);
+        for (const y of [-0.005,0.005]) {
+          mesh(new THREE.TorusGeometry(0.037,0.0006,5,28),M.cage,cinch,[0,y,0],[Math.PI/2,0,0]);
+        }
+      }
+    };
     for (const sx of [-1, 1]) {
       const hoop = [[sx * 0.7, 0.62, -0.98], [sx * 0.69, 0.9, -0.88], [sx * 0.66, 1.12, -0.6], [sx * 0.6, 1.385, -0.26], [sx * 0.585, 1.385, 0.1], [sx * 0.58, 1.39, 0.9]];
       tube(hoop, 0.021, M.cage);
-      pad([[sx * 0.665, 1.1, -0.63], [sx * 0.63, 1.24, -0.43], [sx * 0.6, 1.385, -0.26], [sx * 0.587, 1.383, 0.05], [sx * 0.582, 1.389, 0.45]]);
+      pad([[sx * 0.665, 1.1, -0.63], [sx * 0.63, 1.24, -0.43], [sx * 0.6, 1.385, -0.26], [sx * 0.587, 1.383, 0.05], [sx * 0.582, 1.389, 0.45]], [0.052,0.219,0.37,0.65]);
+      // Wiring runs up the inside of the front hoop under two clips.
+      const harness = new THREE.CatmullRomCurve3(hoop.map(p => new THREE.Vector3(...p)));
+      const run = Array.from({length:18}, (_,k) => {
+        const p = harness.getPointAt(0.102 + k*0.008);
+        p.x -= sx*0.024;
+        return p;
+      });
+      tube(run,0.0045,M.rubber,22);
+      for (const t of [0.129,0.206]) {
+        const band = mesh(lathe([[0.020,-0.004],[0.025,-0.004],[0.026,-0.003],
+          [0.026,0.003],[0.025,0.004],[0.020,0.004]],28),M.anod,frame);
+        band.position.copy(harness.getPointAt(t));
+        band.position.x -= sx*0.003;
+        band.quaternion.setFromUnitVectors(_y,harness.getTangentAt(t));
+      }
       tube([[sx * 0.74, 0.45, -0.9], [sx * 0.75, 0.62, -0.2], [sx * 0.74, 0.78, 0.6]], 0.02, M.cage, 24);
       tube([[sx * 0.73, 0.82, -0.86], [sx * 0.74, 0.58, -0.1], [sx * 0.73, 0.42, 0.6]], 0.02, M.cage, 24);
       pad([[sx * 0.745, 0.6, -0.45], [sx * 0.75, 0.66, 0.05], [sx * 0.745, 0.74, 0.45]]);
       const J = new THREE.Vector3(sx * 0.6, 1.41, -0.27);
-      gusset(J, new THREE.Vector3(-sx, 0, 0), new THREE.Vector3(sx * 0.06, -0.21, -0.34).normalize(), 0.085, M.cage, I);
+      gusset(J, new THREE.Vector3(-sx, 0, 0), new THREE.Vector3(sx * 0.06, -0.21, -0.34).normalize(), 0.085, M.cage, frame);
       const D = new THREE.Vector3(sx * 0.7, 0.66, -0.85);
-      gusset(D, new THREE.Vector3(-sx, 0.02, 0).normalize(), new THREE.Vector3(-sx * 0.01, 0.24, 0.1).normalize(), 0.07, M.cage, I);
+      gusset(D, new THREE.Vector3(-sx, 0.02, 0).normalize(), new THREE.Vector3(-sx * 0.01, 0.24, 0.1).normalize(), 0.07, M.cage, frame);
       // weld beads
-      mesh(new THREE.TorusGeometry(0.023, 0.0035, 6, 20), M.cage, I, [J.x, J.y, J.z], [0, Math.PI / 2, 0]);
+      mesh(new THREE.TorusGeometry(0.023, 0.0035, 6, 20), M.cage, frame, [J.x, J.y, J.z], [0, Math.PI / 2, 0]);
     }
     tube([[-0.6, 1.41, -0.27], [0, 1.425, -0.27], [0.6, 1.41, -0.27]], 0.02, M.cage, 24);
     pad([[-0.42, 1.417, -0.27], [0, 1.427, -0.27], [0.42, 1.417, -0.27]]);
@@ -204,20 +241,32 @@ export class Cockpit {
     // ---------- painted shell: A-pillars, header, roof skin, door cards ----------
     for (const sx of [-1, 1]) {
       const ap = gridGeometry(3, 16, (u, v, o) => { glassPoint(sx < 0 ? 0 : 1, v, o); const c = Math.sin(u * Math.PI) * 0.012; o.x += sx * (u * 0.085 - 0.006 + c * 0.3); o.z += u * 0.11 + c; o.y -= 0.004; });
-      I.add(new THREE.Mesh(ap, M.shell));
+      frame.add(new THREE.Mesh(ap, M.shell));
       const door = gridGeometry(8, 8, (u, v, o) => o.set(sx * (0.79 - 0.03 * Math.sin(v * Math.PI)), lerp(0.36, 0.95, v), lerp(-0.92, 0.7, u)));
-      I.add(new THREE.Mesh(door, IM({ map: tex.carA, nmap: tex.carN, color: 0x23262a, rough: 0.65, rep: [3, 2], ns: 0.22, mapAmt: 0.28 })));
+      frame.add(new THREE.Mesh(door, IM({ map: tex.carA, nmap: tex.carN, color: 0x23262a, rough: 0.65, rep: [3, 2], ns: 0.22, mapAmt: 0.28 })));
       const ledge = gridGeometry(4,2,(u,v,o) => o.set(sx*(0.78-0.036*v),0.946-0.060*v,lerp(-0.98,0.72,u)));
-      I.add(new THREE.Mesh(ledge, M.dark));
-      // door pull strap
-      I.add(new THREE.Mesh(sweep([[sx * 0.775, 0.8, -0.35], [sx * 0.74, 0.7, -0.2], [sx * 0.775, 0.8, -0.05]], { seg: 16, rad: 8, up: [1, 0, 0], r: [0.002, 0.012] }), M.strap));
+      frame.add(new THREE.Mesh(ledge, M.dark));
+      // A webbing loop pulled through two captive plates on the door card.
+      mesh(sweep([[sx*0.762,0.80,-0.385],[sx*0.725,0.765,-0.35],
+        [sx*0.707,0.713,-0.257],[sx*0.72,0.765,-0.166],[sx*0.762,0.80,-0.139]],
+        {seg:28,rad:12,up:[1,0,0],r:[0.0024,0.0135]}), M.strap, frame);
+      for (const z of [-0.385,-0.139]) {
+        mesh(roundedBox(0.014,0.042,0.046,0.005,2),M.rubber,frame,[sx*0.765,0.804,z]);
+        mesh(roundedBox(0.008,0.028,0.035,0.003,2),M.anod,frame,[sx*0.754,0.804,z]);
+      }
+      for (const z of [-0.424,-0.385,-0.139,0.025,0.27]) {
+        const y = z === -0.385 || z === -0.139 ? 0.804 : 0.854;
+        const x = y > 0.84 ? 0.774 : 0.749;
+        mesh(new THREE.CylinderGeometry(0.0055,0.0055,0.004,16),M.cage,frame,[sx*x,y,z],[0,0,Math.PI/2]);
+        mesh(new THREE.CylinderGeometry(0.0025,0.0025,0.005,6),M.rubber,frame,[sx*x,y,z],[0,0,Math.PI/2]);
+      }
     }
     const header = gridGeometry(28, 4, (u, v, o) => {
       glassPoint(u, 1, o);
       o.x *= 1.20; o.z += v*0.065;
       o.y += lerp(-0.022,0.018,v);
     });
-    I.add(new THREE.Mesh(header, M.dark));
+    frame.add(new THREE.Mesh(header, M.dark));
     // Door-top seals, pillars and the gusseted tube form continuous boundaries.
     for (const sx of [-1,1]) {
       tube([[sx*0.732,0.864,-0.99],[sx*0.688,1.14,-0.602],[sx*0.632,1.402,-0.224]],0.009,M.rubber,16);
@@ -230,6 +279,7 @@ export class Cockpit {
         tube([edge,pad],0.004,M.cage,3);
       }
     }
+    I.add(batchRigid(frame));
     // Continuous headlining folds around the header and down the sides of the cage.
     const liner = gridGeometry(32, 4, (u, v, o) => {
       glassPoint(u, 1, o);
@@ -255,30 +305,30 @@ export class Cockpit {
     this.spin = new THREE.Group(); this.wheel.add(this.spin);
     const RW = 0.175;
     wheelRim(this.spin, M, tex, Arc, RW);
-    // The hands and rim have a single steering pivot, including at full lock.
-    const glove = driverGlove(M);
-    this.hands = [-1, 1].map((side) => {
+    // Solve both hands in cabin space. The rim sockets keep rotating while
+    // the right hand is on the lever, including through countersteer.
+    this.hands = [-1, 1].map(side => {
       const phi = side < 0 ? Math.PI - 0.18 : 0.18;
-      const h = new THREE.Group(); h.position.set(Math.cos(phi) * RW, Math.sin(phi) * RW, 0); h.rotation.z = phi; this.spin.add(h);
+      const grip = new THREE.Vector3(Math.cos(phi)*RW, Math.sin(phi)*RW, 0);
+      const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,0,1), phi);
+      const h = driverGlove(M, side > 0);
       h.scale.y = side;
-      const hand = side < 0 ? glove : glove.clone();
-      if (side > 0) hand.traverse(m => { if (m.isMesh) m.geometry = m.geometry.clone(); });
-      h.add(hand);
-      return { h, ...wristFlex(hand) };
+      I.add(h);
+      return { h, grip, rotation, ...wristFlex(h) };
     });
     // Nomex sleeves: forearm + upper arm re-solved every frame from wrist to elbow to shoulder
     const ua = sleeveGeometry(0.055, 0.062, 0.5, 1.7), forearm = racingSleeve(M);
     this.arms = [-1, 1].map(side => {
       const f = forearm.clone(), u = new THREE.Mesh(ua, M.suit), e = new THREE.Mesh(blob(0.055, 0.055, 0.055, 20, 14), M.suit);
       I.add(f, u, e);
-      return { f, u, e, side, shoulder: new THREE.Vector3(side < 0 ? -0.54 : -0.174, 0.928, 0.419) };
+      return { f, u, e, side };
     });
 
     // ---------- tunnel and short-throw controls ----------
     const tunnel = new THREE.Group();
-    mesh(roundedBox(0.26, 0.24, 0.92, 0.035), M.dark, tunnel, [-0.04, 0.42, -0.1]);
+    mesh(roundedBox(0.31, 0.24, 0.92, 0.035), M.dark, tunnel, [-0.02, 0.42, -0.1]);
     mesh(roundedBox(0.28, 0.19, 0.21, 0.013), M.rubber, tunnel, [0.053, 0.47, -0.532]);
-    mesh(roundedBox(0.19, 0.014, 0.54, 0.006), M.carbon, tunnel, [-0.04, 0.54, -0.17]);
+    mesh(roundedBox(0.264, 0.014, 0.54, 0.006), M.carbon, tunnel, [-0.016, 0.54, -0.17]);
     const bolt = new THREE.CylinderGeometry(0.0045, 0.0045, 0.005, 6);
     const shiftBoot = (x, z, rings) => {
       mesh(roundedBox(0.112, 0.014, 0.123, 0.006, 2), M.anod, tunnel, [x, 0.552, z]);
@@ -294,21 +344,36 @@ export class Cockpit {
     };
     shiftBoot(-0.07, -0.36, 15);
     this.shifter = new THREE.Group(); this.shifter.position.set(-0.07, 0.601, -0.36); I.add(this.shifter);
-    mesh(sweep([[0, -0.02, 0], [0, 0.046, 0.01], [-0.009, 0.08, 0.038]], {
-      seg: 16, rad: 12, r: t => 0.0095 - 0.002 * t,
-    }), M.alu, this.shifter);
-    const knob = mesh(lathe([[0, 0], [0.011, 0.004], [0.017, 0.012], [0.022, 0.034],
-      [0.022, 0.052], [0.019, 0.06], [0, 0.061]], 32), M.leather, this.shifter, [-0.009, 0.075, 0.033]);
-    mesh(lathe([[0.0175, 0], [0.0182, 0.004], [0.0182, 0.009], [0.0175, 0.01]], 32), M.anodRed, knob, [0, 0.009, 0]);
-    mesh(lathe([[0.019, 0], [0.019, 0.003], [0.016, 0.006], [0, 0.007]], 32), M.alu, knob, [0, 0.059, 0]);
+    // Tall dogleg sequential lever. Its cylindrical grip is the same
+    // diameter as the rim, with a positive stop under the little finger.
+    const shaft = this.shifter;
+    mesh(sweep([[0,-0.02,0],[0,0.064,0.008],[0.012,0.122,0.035],[0.012,0.178,0.042]], {
+      seg:22, rad:16, r:t => [0.0075, 0.012-0.004*t], up:[1,0,0],
+    }), M.alu, shaft);
+    this.knobCentre = new THREE.Vector3(0.012,0.223,0.042);
+    const knob = new THREE.Group();
+    knob.position.copy(this.knobCentre);
+    shaft.add(knob);
+    mesh(lathe([[0.008,-0.073],[0.012,-0.07],[0.012,-0.061],[0.019,-0.058],
+      [0.021,-0.054],[0.021,-0.05],[0.017,-0.047],[0.017,0.047],
+      [0.0205,0.049],[0.02,0.052],[0.016,0.054],[0,0.054]],40), M.anod, knob);
+    mesh(lathe([[0.018,-0.05],[0.020,-0.048],[0.0188,-0.042],[0.019,0.004],
+      [0.020,0.04],[0.021,0.046],[0.020,0.048],[0.018,0.049]],40),M.leather,knob);
+    mesh(lathe([[0.02,-0.055],[0.0215,-0.054],[0.0215,-0.05],[0.02,-0.049]],40), M.anodRed, knob);
+    mesh(lathe([[0.017,0.052],[0.017,0.054],[0.014,0.0555],[0,0.0555]],40), M.cage, knob);
+    mesh(new THREE.TorusGeometry(0.0159,0.0008,6,40),M.alu,knob,[0,0.055,0],[Math.PI/2,0,0]);
+    mesh(new THREE.CylinderGeometry(0.005,0.005,0.001,6), M.anod, knob, [0,0.0556,0]);
+    for (const y of [-0.044,0.043]) {
+      mesh(new THREE.TorusGeometry(0.0199,0.00075,6,40),M.rubber,knob,[0,y,0],[Math.PI/2,0,0]);
+    }
     batchRigid(this.shifter);
 
     // Hydraulic handbrake: reservoir, master cylinder and knurled aluminium grip.
-    shiftBoot(-0.03, -0.1, 12);
-    mesh(roundedBox(0.064, 0.022, 0.12, 0.006, 2), M.anod, tunnel, [-0.03, 0.555, 0.018]);
-    mesh(new THREE.CylinderGeometry(0.019, 0.021, 0.108, 20), M.alu, tunnel, [-0.03, 0.577, 0.016], [Math.PI / 2, 0, 0]);
-    mesh(lathe([[0.016, 0], [0.016, 0.035], [0.012, 0.042], [0, 0.043]], 20), M.rubber, tunnel, [-0.03, 0.588, 0.032]);
-    this.hbLever = new THREE.Group(); this.hbLever.position.set(-0.03, 0.601, -0.1); I.add(this.hbLever);
+    shiftBoot(0.052, -0.1, 12);
+    mesh(roundedBox(0.064, 0.022, 0.12, 0.006, 2), M.anod, tunnel, [0.052, 0.555, 0.018]);
+    mesh(new THREE.CylinderGeometry(0.019, 0.021, 0.108, 20), M.alu, tunnel, [0.052, 0.577, 0.016], [Math.PI / 2, 0, 0]);
+    mesh(lathe([[0.016, 0], [0.016, 0.035], [0.012, 0.042], [0, 0.043]], 20), M.rubber, tunnel, [0.052, 0.588, 0.032]);
+    this.hbLever = new THREE.Group(); this.hbLever.position.set(0.052, 0.589, -0.1); I.add(this.hbLever);
     mesh(sweep([[0, -0.025, 0], [0, 0.041, 0.004], [0, 0.077, 0.016]], {
       seg: 10, rad: 12, up: [1, 0, 0], r: [0.0055, 0.012],
     }), M.alu, this.hbLever);
@@ -322,12 +387,29 @@ export class Cockpit {
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.4), IM({ map: tex.carA, nmap: tex.carN, color: 0x1e1f22, rough: 0.6, rep: [10, 14] }));
     floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0.2, -0.1); I.add(floor);
     mesh(new THREE.PlaneGeometry(1.6, 0.5), M.dark, I, [0, 0.38, -1.02], [-0.6, 0, 0]);
+    const legs = new THREE.Group();
     for (const lx of [-0.46, -0.27]) {
       const hip = [lx, 0.45, 0.42], knee = [lx + 0.02, 0.585, -0.02], ank = [lx + 0.03, 0.3, -0.56];
-      I.add(new THREE.Mesh(sweep([hip, [lx + 0.012, 0.53, 0.2], knee], { seg: 16, rad: 18, r: (t, a) => { const r = 0.078 - 0.018 * t + 0.003 * Math.sin(a * 3 + t * 9); return [r, r * 0.92]; }, roundEnd: true }), M.suit));
-      I.add(new THREE.Mesh(sweep([knee, [lx + 0.025, 0.45, -0.3], ank], { seg: 16, rad: 18, r: (t, a) => 0.058 - 0.014 * t + 0.0025 * Math.sin(a * 2 + t * 13) }), M.suit));
-      mesh(roundedBox(0.1, 0.1, 0.27, 0.035), M.rubber, I, [lx + 0.03, 0.27, -0.67], [0.5, 0, 0]);
+      const thigh = sweep([hip,[lx+0.012,0.53,0.2],knee], {
+        seg:40, rad:28, vRep:4, roundEnd:true, smooth:true,
+        r:(t,a) => {
+          const bunch = Math.sin(t*48 + 2.3*Math.sin(2*a+6*t));
+          const r = 0.085 - 0.019*t + 0.004*Math.sin(a*3+t*9) + 0.003*bunch;
+          return [r,r*0.92];
+        },
+      });
+      mesh(thigh,M.suit,legs);
+      for (const j of [3,4,24,25]) {
+        const seam = Array.from({length:41},(_,i) =>
+          new THREE.Vector3().fromBufferAttribute(thigh.attributes.position,i*29+j));
+        mesh(sweep(seam,{seg:40,rad:6,r:0.0016}),j === 3 || j === 25 ? M.glovePad : M.suitRed,legs);
+      }
+      mesh(sweep([knee,[lx+0.025,0.45,-0.3],ank], {
+        seg:16, rad:18, r:(t,a) => 0.058-0.014*t+0.0025*Math.sin(a*2+t*13),
+      }), M.suit,legs);
+      mesh(roundedBox(0.1,0.1,0.27,0.035),M.rubber,legs,[lx+0.03,0.27,-0.67],[0.5,0,0]);
     }
+    I.add(batchRigid(legs));
 
     this.driver = new Driver(M); I.add(this.driver.group);
 
@@ -337,8 +419,8 @@ export class Cockpit {
     // bucket seat shell
     this.seats = new THREE.Group(); I.add(this.seats);
     for (const sx of [-1, 1]) {
-      mesh(roundedBox(0.52, 0.8, 0.09, 0.04), IM({ map: tex.alcA, nmap: tex.alcN, color: 0x232326, rough: 0.95, rep: [3, 4], sheen: 0.8 }), this.seats, [sx * 0.36, 0.8, 0.66], [-0.18, 0, 0]);
-      for (const bx of [-1, 1]) mesh(roundedBox(0.07, 0.62, 0.2, 0.03), M.dark, this.seats, [sx * 0.36 + bx * 0.25, 0.75, 0.56], [-0.18, 0, 0]);
+      mesh(roundedBox(0.52, 0.8, 0.09, 0.04), IM({ map: tex.alcA, nmap: tex.alcN, color: 0x232326, rough: 0.95, rep: [3, 4], sheen: 0.8 }), this.seats, [sx * 0.36, 0.8, 0.66], [0.18, 0, 0]);
+      for (const bx of [-1, 1]) mesh(roundedBox(0.07, 0.62, 0.2, 0.03), M.dark, this.seats, [sx * 0.36 + bx * 0.25, 0.75, 0.56], [0.18, 0, 0]);
     }
     // torso + shoulders in Nomex
     C.add(new THREE.Mesh(sweep([[0.36, 0.46, 0.44], [0.365, 0.7, 0.24], [0.37, 0.88, 0.05]], { seg: 18, rad: 24, up: [1, 0, 0], r: (t, a) => { const w = 0.165 + 0.02 * Math.sin(Math.PI * t), d = 0.105 + 0.012 * t; const f = 1 + 0.025 * Math.sin(a * 4 + t * 7); return [w * f, d * f]; }, roundEnd: true, capK: 0.6 }), M.suitCo));
@@ -399,7 +481,7 @@ export class Cockpit {
     E.add(new THREE.Mesh(cowl, IM({ color: 0x0c0d0e, rough: 0.6, side: THREE.DoubleSide })));
     this.blade = rallyWiper();
     E.add(this.blade.wiper);
-    this.prevGear = 1; this.shiftAnim = 0; this.gaugeT = 1 / 30; this.lastG = '';
+    this.gaugeT = 1 / 30; this.lastG = '';
     this._v = new THREE.Vector3(); this._w = new THREE.Vector3();
   }
 
@@ -409,7 +491,7 @@ export class Cockpit {
     this.mirror.visible = this.stem.visible = !shoulder;
   }
 
-  update(dt, car, rain, time) {
+  update(dt, car, rain, time, shift) {
     const kick = (car.bumpV || 0) * 0.15 + (car.wallHit || 0) * Math.sin(time * 60) * 0.12;
     // Visual steering ratio only. Ease the last part of the wheel travel
     // into the driver's comfortable reach while keeping the cluster visible.
@@ -420,27 +502,60 @@ export class Cockpit {
     // Two-link reach with a downward/outward elbow pole. Keep bone lengths
     // and the grip fixed while the wrist flexes toward the solved forearm.
     const lowerArm = 0.34, upperArm = 0.37;
-    this.interior.updateMatrixWorld(true);
+    this.driver.update(car, time, dt, shift.impulse, shift.reach);
+    this.shifter.rotation.x = 0.17 + shift.pull * 0.201;
+    this.shifter.updateMatrix();
+    this.wheel.updateMatrix();
+    const spin = this.spin.quaternion;
     for (let i = 0; i < 2; i++) {
       const A = this.arms[i], hand = this.hands[i];
-      const wp = this.interior.worldToLocal(hand.h.localToWorld(this._v.copy(hand.wrist)));
-      const reach = _a.subVectors(A.shoulder, wp), length = reach.length();
+      const {h} = hand;
+      h.position.copy(hand.grip).applyQuaternion(spin).applyMatrix4(this.wheel.matrix);
+      h.quaternion.copy(this.wheel.quaternion).multiply(spin).multiply(hand.rotation);
+      const reachWeight = i === 1 ? shift.reach : 0;
+      let release = 0;
+      if (reachWeight > 0) {
+        const t = shift.travel;
+        const across = smoothstep(t,0.08,0.71);
+        const arc = Math.sin(Math.PI*across);
+        const free = smoothstep(t,0,0.28);
+        const close = 1-smoothstep(t,0.70,1);
+        const returning = shift.returning;
+        release = smoothstep(t,0,0.22) * (1-smoothstep(t,0.78,1));
+
+        // First peel away along the wheel radius. Pass behind the rim and
+        // approach the knob from the open side of the thumb, keeping fingers
+        // clear even when the wheel turns through the reach.
+        h.translateX(0.035*free);
+        h.quaternion.slerp(this.shifter.quaternion,across);
+        h.rotateY(0.27*smoothstep(t,0.70,0.97)+arc*(0.12*returning-0.16));
+        const goal = _a.copy(this.knobCentre).applyMatrix4(this.shifter.matrix);
+        goal.add(_b.set(0.036*close,0,0).applyQuaternion(h.quaternion));
+        h.position.lerp(goal,across);
+        h.position.y += (0.072-0.032*returning)*arc + 0.022*close*across;
+        h.position.z += (0.096+0.009*returning)*Math.sin(Math.PI*smoothstep(t,0.085,0.854));
+      }
+      h.updateMatrix();
+      const wp = this._v.copy(hand.wrist).applyMatrix4(h.matrix);
+      const shoulder = this.driver.shoulders[i];
+      const reach = _a.subVectors(shoulder, wp), length = reach.length();
       reach.normalize();
       // The raised elbow opens outward as its hand travels over the top.
-      const lift = this.spin.rotation.z * A.side;
-      const flare = 0.2 + 0.16*lift + 0.82*Math.max(0,lift)**2;
+      const lift = this.spin.rotation.z * A.side * (1-reachWeight);
+      const flare = 0.2 + 0.13*reachWeight + 0.16*lift + 0.82*Math.max(0,lift)**2;
       const pole = _b.set(flare*A.side, -1, 0).projectOnPlane(reach).normalize();
       const d = (length*length + lowerArm**2 - upperArm**2) / (2*length);
       const radius = Math.sqrt(Math.max(0, lowerArm**2 - d*d));
       const el = this._w.copy(wp).addScaledVector(reach, d).addScaledVector(pole, radius);
-      hand.aim(hand.h.worldToLocal(this.interior.localToWorld(_a.copy(el))).sub(hand.wrist).normalize());
+      hand.aim(_a.subVectors(el,wp).applyQuaternion(_inv.copy(h.quaternion).invert()).multiply(h.scale).normalize(), release);
       A.e.position.copy(el);
       between(A.f, wp, el);
-      between(A.u, el, A.shoulder);
+      between(A.u, el, shoulder);
     }
-    if (car.gear !== this.prevGear) { this.shiftAnim = car.gear > this.prevGear ? 1 : -1; this.prevGear = car.gear; }
-    this.shiftAnim *= Math.exp(-dt * 9);
-    this.shifter.rotation.x = 0.35 + this.shiftAnim * 0.3;
+    U.uHelmet.value.copy(this.driver.head.position);
+    U.uLeftHand.value.copy(this.hands[0].h.position);
+    U.uRightHand.value.copy(this.hands[1].h.position);
+    this.hbLever.rotation.z = -0.20;
     this.hbLever.rotation.x = 0.34 + (car.hb || 0) * 0.55;
     this.gaugeT += dt; if (this.gaugeT >= 1 / 30) { this.gaugeT %= 1 / 30; drawGauges(this, car, time); }
     const rpm = car.rpm, flash = rpm > 7450 && Math.floor(time * 12) % 2 === 0;
@@ -449,7 +564,6 @@ export class Cockpit {
       const c = flash ? [0.2, 0.5, 4] : i < 4 ? [0.2, 3.2, 0.4] : i < 7 ? [3.2, 2.2, 0.2] : [4, 0.25, 0.15];
       m.material.uniforms.uEmissive.value.setRGB(...(on || flash ? c : [0, 0, 0]));
     });
-    this.driver.update(car, time);
     this.codriver.position.y = (car.bump || 0) * 0.8 + Math.sin(time * 1.3) * 0.003;
     this.codriver.position.x = -(car.ay || 0) * 0.004;
     this.helmet.rotation.z = 0.04 + (car.ay || 0) * 0.012;

@@ -1,4 +1,4 @@
-// node tools/visual-review.mjs [directory] [shots|bench|controls|motion] [quality]
+// node tools/visual-review.mjs [directory] [shots|bench|controls|drift|motion] [quality]
 // Install playwright-core locally. OVC_URL and CHROME_PATH override the local defaults.
 import { chromium } from 'playwright-core';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -27,15 +27,15 @@ try {
     let now = 0, queue = [];
     performance.now = () => now;
     window.requestAnimationFrame = cb => queue.push(cb);
-    window.advance = frames => {
+    window.advance = (frames, ms = step) => {
       for (let i = 0; i < frames; i++) {
-        now += step;
+        now += ms;
         const callbacks = queue;
         queue = [];
         for (const cb of callbacks) cb(now);
       }
     };
-  }, mode === 'shots' ? 50 : mode === 'motion' ? 1000 / 30 : 0);
+  }, mode === 'shots' || mode === 'drift' ? 50 : mode === 'motion' ? 1000 / 30 : 0);
   await page.goto(url.href, { timeout: 90000 });
   await page.waitForFunction(() => window.OVERCAST, null, { polling: 100, timeout: 30000 });
   const meta = await page.evaluate(() => {
@@ -77,6 +77,39 @@ try {
       if (errors.length) break;
     }
     data.end = await page.evaluate(() => OVERCAST.stats());
+  } else if (mode === 'drift') {
+    // Reproduce a keyboard catch with identical input timing on three
+    // render clocks. Sample at 50 ms intervals shared by all three.
+    for (const hz of [20, 60, 120]) {
+      await page.evaluate(() => OVERCAST.setS(872, { speed: 22, auto: false }));
+      const drive = ms => page.evaluate(({ ms, hz }) => {
+        advance(ms * hz / 1000, 1000 / hz);
+        const { u, d, slip, r, boost } = OVERCAST.car;
+        return { u, d, slip, r, boost };
+      }, { ms, hz });
+      await page.keyboard.down('ArrowRight');
+      await drive(250);
+      await page.keyboard.down('Space');
+      await drive(250);
+      await page.keyboard.up('Space');
+      await page.keyboard.up('ArrowRight');
+      await page.keyboard.down('ArrowLeft');
+      await page.keyboard.down('ArrowUp');
+      const trace = [];
+      for (let i = 0; i < 25; i++) {
+        if (i === 5) await page.keyboard.up('ArrowLeft');
+        trace.push(await drive(50));
+        if (i === 4 && hz === 60) await page.screenshot({ path: out + '/catch.png' });
+      }
+      await page.keyboard.up('ArrowUp');
+      const peak = Math.max(...trace.map(c => Math.abs(c.slip)));
+      const exit = trace.at(-1);
+      assert(peak > 0.14 && peak < 0.4 && Math.abs(exit.slip) < 0.035);
+      assert(Math.abs(exit.r) < 0.12 && exit.boost > 0.35);
+      if (hz !== 20) assert.deepEqual(trace, data[20]);
+      data[hz] = trace;
+      console.log({ hz, peak, exit });
+    }
   } else if (mode === 'controls') {
     const sample = () => page.evaluate(() => ({
       ...OVERCAST.stats(), steer: OVERCAST.car.steer, odo: OVERCAST.car.odo, lap: OVERCAST.car.lap,

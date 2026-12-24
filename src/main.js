@@ -6,6 +6,7 @@ import { Car, Autopilot, DT } from './physics.js';
 import { U, toLin, blitMaterial, postMaterial } from './shaders.js';
 import { buildWorld } from './world.js';
 import { Cockpit } from './cockpit.js';
+import { ShiftMotion } from './shift.js';
 import { Rain } from './rain.js';
 import { CockpitAudio } from './audio.js';
 import { Input } from './input.js';
@@ -99,6 +100,7 @@ addEventListener('resize', resize); resize();
 // ---------- simulation ----------
 const car = new Car(), ap = new Autopilot();
 car.reset(70, 0, 21);
+const shift = new ShiftMotion(car.gear);
 const input = new Input(), audio = new CockpitAudio();
 let auto = true, autoBlend = 1, frozen = false, acc = 0, running = true, titleOn = true, frames = 0, fps = 60, lastT = performance.now(), simTime = 0, slowT = 0;
 const title = document.getElementById('title');
@@ -116,8 +118,9 @@ function resetVehicle(s, d, speed) {
   audio.reset();
   autoBlend = auto ? 1 : 0;
   headLag.set(0,0,0);
-  nextRear = acc = zoom = cockpit.shiftAnim = cockpit.spin.rotation.z = 0;
-  cockpit.prevGear = car.gear;
+  nextRear = acc = zoom = cockpit.spin.rotation.z = 0;
+  shift.reset(car.gear);
+  cockpit.driver.reset();
   post.uniforms.uBoost.value = post.uniforms.uBlur.value = 0;
 }
 input.onReset = () => resetVehicle(locate(car.x, car.z, car.s).s, 0, 0);
@@ -149,7 +152,11 @@ function poseCamera(t, dt) {
   const vib = (Math.sin(t * 53) + Math.sin(t * 87.3)) * 0.0005 * Math.min(1, sp / 25) * (car.surfF === 'tar' ? 0.6 : 1.4);
   zoom += ((car.boosting ? 3 : 0) - zoom) * settle;
   if (shoulder) tmpV.set(0.096, 1.17, 0.819);
-  else tmpV.set(-0.32, 1.17, 0.49);
+  else {
+    // On a phone keep both the steering grip and the gear change in frame.
+    const narrow = 1 - THREE.MathUtils.smoothstep(vw / vh, 0.42, 0.71);
+    tmpV.set(-0.32 + 0.007*narrow, 1.17, 0.49 + 0.112*narrow);
+  }
   tmpV.x += headLag.x; tmpV.y += vib + car.bump * 0.3; tmpV.z += headLag.y + zoom * 0.01;
   const p = carObj.localToWorld(tmpV);
   const yaw = shoulder ? (portrait ? 0.155 : 0.136) : (portrait ? -0.018 : -0.045);
@@ -208,6 +215,23 @@ function renderRear() {
   U.uRear.value = false;
 }
 
+// A short shutter on the shifting hand. Project both cabin-space points
+// through the current camera so vibration and camera cuts add no streaks.
+const lastPalm = new THREE.Vector3(), palm = new THREE.Vector3();
+function handMotion(dt) {
+  const { uPalm, uTravel } = post.uniforms;
+  const hand = cockpit.hands[1].h;
+  palm.set(0.019, -0.012, 0.039).applyMatrix4(hand.matrix);
+  uTravel.value.set(0,0);
+  if (shift.reach > 0 && dt > 0) {
+    const eye = uPalm.value.copy(palm).applyMatrix4(carObj.matrixWorld).applyMatrix4(camIn.matrixWorldInverse);
+    const now = tmpV.copy(eye).applyMatrix4(camIn.projectionMatrix);
+    const before = lastPalm.applyMatrix4(carObj.matrixWorld).project(camIn);
+    uTravel.value.set(now.x-before.x,now.y-before.y).multiplyScalar(0.5/(200*dt)).clampLength(0,0.011);
+  }
+  lastPalm.copy(palm);
+}
+
 // ---------- loop ----------
 function frame() {
   if (!running) return;
@@ -220,19 +244,21 @@ function frame() {
 
   if (!frozen) {
     acc += dt;
-    while (acc >= DT) {
+    // Fractional frame timestamps can round just below a tick boundary.
+    // Keep a key release on the same physics tick at 60 and 120 Hz.
+    while (acc + 1e-9 >= DT) {
       acc -= DT;
       // Ramp the steering takeover at the same 120 Hz as the tyres. A player
       // pressing the brake, handbrake or throttle gets the pedals immediately.
       const user = input.poll(DT);
       autoBlend = auto ? Math.min(1, autoBlend + DT / 0.25) : Math.max(0, autoBlend - DT / 0.08);
-      if (!autoBlend) car.step(user);
-      else {
-        const a = ap.drive(car);
-        const controls = auto ? a : user;
+      const controls = auto ? ap.drive(car) : user;
+      if (autoBlend < 1 && autoBlend > 0) {
+        const a = auto ? controls : ap.drive(car);
         controls.steer = user.steer + (a.steer - user.steer) * autoBlend;
-        car.step(controls);
       }
+      car.step(controls);
+      shift.step(car, auto ? ap : null, controls);
     }
   }
   poseCar(); poseCamera(simTime, dt);
@@ -247,7 +273,8 @@ function frame() {
   W.sky.position.copy(camOut.position);
   rain.update(dt, car);
   cockpit.glassMat.uniforms.uWT.value = rain.wt;
-  cockpit.update(dt, car, rain, simTime);
+  cockpit.update(dt, car, rain, simTime, shift);
+  if (contacts) handMotion(dt);
 
   renderer.info.reset();
   // pass 1: planar reflection (no road, no car)
@@ -297,6 +324,7 @@ window.OVERCAST = {
     const s = o.s ?? cornerS(), k = T.k[s], sg = Math.sign(k);
     resetVehicle(s - (o.back ?? 6), sg * 0.6, o.speed ?? 19);
     car.h += sg * (o.angle ?? 0.42); car.w = -sg * 7.5; car.r = sg * 0.55; car.steer = -sg * (o.counter ?? 0.3); car.gear = 3; car.rpm = 6400;
+    shift.reset(car.gear);
     car.boost = o.boost ?? 0.85; car.drift = 1; car.slip = Math.atan2(car.w, car.u); car.ay = sg * 6; car.roll = sg * 0.05;
     auto = false; autoBlend = 0; frozen = o.freeze ?? true; return s;
   },
@@ -312,6 +340,7 @@ window.OVERCAST = {
       audio: audio.ctx?.state || 'off', sound: audio.status, muted: audio.muted, audioEvents: { ...audio.counts },
       turbo: +car.turbo.toFixed(2), scrub: +car.scrub.toFixed(2), frontSplit: +car.frontSplit.toFixed(2),
       s: Math.round(car.s), kmh: Math.round(car.u * 3.6), gear: car.gear, rpm: Math.round(car.rpm),
+      reach: shift.reach, lever: shift.pull,
       boost: +car.boost.toFixed(2), drops: rain.n, auto, fps: Math.round(fps),
       calls: render.calls, tris: render.triangles, tier: tier.name,
       trees: W.stats.trees, overhangs: W.stats.overhangs, treeTris: W.stats.treeTris, terrainTris: W.stats.terrainTris,

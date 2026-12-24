@@ -11,7 +11,7 @@ registerHooks({
 });
 const { driverGlove, wristFlex } = await import('../src/cockpit_geo.js');
 const materials = ['driverLeather', 'driverGrip', 'glovePad', 'stitch', 'suitRed', 'driverStretch'];
-const glove = driverGlove(Object.fromEntries(materials.map(m => [m, new MeshBasicMaterial()])));
+const glove = driverGlove(Object.fromEntries(materials.map(m => [m, new MeshBasicMaterial()])), true);
 const { index, attributes: { position, normal } } = glove.children[0].geometry;
 const { aim } = wristFlex(glove);
 
@@ -46,6 +46,26 @@ for (const dir of [[0.53, -0.48, 0.70], [-0.05, -0.81, 0.58], [-0.43, -0.68, 0.5
     if (delta > 0.003) moving++;
   }
   assert(contacts && moving, 'Missing grip or wrist articulation');
+  assertFaces();
+}
+
+// Exercise intermediate finger extension as well as the open and closed
+// extremes. Returning the grip to the rim must not accumulate any drift.
+const direction = new Vector3(-0.28,-0.63,0.72).normalize();
+aim(direction);
+const gripped = position.clone();
+for (const release of [0.25,0.5,0.75,1,0.75,0.5,0.25,0]) {
+  aim(direction, release);
+  assertFaces();
+  let extended = 0;
+  for (let i=0; i<position.count; i++) {
+    if (gripped.getZ(i) - position.getZ(i) > 0.025) extended++;
+  }
+  if (release === 1) assert(extended > 10, 'Fingertips did not extend');
+}
+assert.deepEqual(position.array,gripped.array);
+
+function assertFaces() {
   for (let i = 0; i < index.count; i += 3) {
     const x = index.getX(i), y = index.getX(i + 1), z = index.getX(i + 2);
     a.fromBufferAttribute(position, x);
@@ -54,4 +74,4 @@ for (const dir of [[0.53, -0.48, 0.70], [-0.05, -0.81, 0.58], [-0.43, -0.68, 0.5
     assert(b.dot(n) > 0, 'Collapsed or reversed face at triangle ' + i / 3);
   }
 }
-console.log('Glove topology, wrist flex and rim contact passed.');
+console.log('Glove topology, finger extension, wrist flex and rim contact passed.');
