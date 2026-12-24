@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>OVERCAST — forest rally special stage</title>
+<meta name="description" content="A hyper-real wet forest rally stage in the browser: cockpit view, refracted windshield rain and wipers, planar wet-road reflections, drift and boost.">
+<meta name="theme-color" content="#11161a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath d=%22M16 3 L26 26 H6 Z%22 fill=%22%232c4a33%22/%3E%3Ccircle cx=%2216%22 cy=%2228%22 r=%222%22 fill=%22%23d8551c%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+</head>
+<body>
+<canvas id="c" aria-label="Cockpit view of a rally car on a wet forest stage"></canvas>
+
+<div id="title">
+  <h1>OVERCAST</h1>
+  <p class="sub">Forest special stage · 2.048 km · wet</p>
+  <p class="hint key"><b>W A S D</b> / <b>Z Q S D</b> / arrows to take the wheel · <b>Space</b> handbrake · <b>Shift</b> boost · <b>Enter</b> autopilot</p>
+  <p class="hint tap">Touch the pedals to take the wheel</p>
+</div>
+
+<div id="touch" aria-hidden="true">
+  <div id="steerpad"><div class="rail"></div><div class="knob"></div></div>
+  <div class="pedals">
+    <button data-t="boost" class="sm">BOOST</button>
+    <button data-t="hb" class="sm">HB</button>
+    <button data-t="brake" class="md">BRAKE</button>
+    <button data-t="gas" class="lg">GAS</button>
+  </div>
+</div>
+
+<div id="fallback" hidden></div>
+<noscript><div id="fallback-ns">OVERCAST needs JavaScript and WebGL 2.</div></noscript>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
