@@ -1,8 +1,8 @@
 # OVERCAST — forest rally in the rain
 
-A hyper-realistic, cockpit-only forest rally stage that runs in the browser on WebGL 2 (Three.js r169). You drive one closed 2 km loop of wet asphalt through dense conifers in steady rain. It starts as an autopilot showcase and hands control to you the moment you touch the controls.
+Drive a 2.048 km loop of wet asphalt and timber through dense conifers. The car starts on autopilot. Steer, brake or accelerate to take the wheel. The game uses WebGL 2 and Three.js r169.
 
-All code and assets are original. The v2 textures start from AI-generated photographic source plates (`tools/src_tex/`) that `tools/bake_v2.py` makes seamless and bakes into albedo, normal and roughness maps plus an RGBA foliage atlas (about 2.3 MB in `assets/`). Every sound is synthesized at runtime with Web Audio.
+The v2 textures start from AI-generated photographic source plates (`tools/src_tex/`) that `tools/bake_v2.py` makes seamless and bakes into albedo, normal and roughness maps plus an RGBA foliage atlas. The local sound bank in `assets/audio/` adds 2.6 MB of PCM audio and a cue index.
 
 ## Run locally
 
@@ -10,11 +10,13 @@ No build step. Static ES modules with Three.js vendored in `vendor/`.
 
 ```bash
 cd overcast-rally
-python3 -m http.server 8000
-# open http://localhost:8000
+python3 -m http.server 8777 --bind 127.0.0.1
+# open http://127.0.0.1:8777/
 ```
 
-Quality tiers: `?q=high`, `?q=mid`, `?q=low`. The default is picked from the device, and the pixel ratio adapts to the frame rate.
+Wide displays open over the driver's shoulder. Narrow displays open at the driver's eye. Press **C** to switch, or start with `?camera=driver` or `?camera=shoulder`.
+
+The default quality adapts the render resolution to frame rate. Pin the quality with `?q=high`, `?q=mid` or `?q=low`. On High, `?q=high&contacts=off` disables the cabin contact shadows for comparison.
 
 ## Controls
 
@@ -27,53 +29,27 @@ Quality tiers: `?q=high`, `?q=mid`, `?q=low`. The default is picked from the dev
 | Boost (charges while drifting) | Shift | B / Circle, RB | BOOST |
 | Autopilot on/off | Enter | Start / Menu | — |
 | Reset to road | R | — | — |
-| Camera (driver eye / wide) | C | — | — |
+| Camera (driver’s eye / shoulder) | C | — | — |
 | Mute | M | — | — |
 
-Any driving input during the showcase hands the car over to you. Press Enter to give it back to the autopilot.
+Any driving input during the showcase hands the car over to you. Press Enter to give it back to the autopilot. Click or tap the screen to unlock sound without taking over. Press M to mute or resume. If a gamepad alone leaves audio suspended, click once in the page.
 
-## Tech highlights
+For a standing start, take control and press R. Hold the brake briefly after stopping to reverse. Lift before a tight turn, steer in, tap the handbrake and ease back onto the throttle as the car straightens. The transmission shifts automatically.
 
-- **Physics at a fixed 120 Hz**: a bicycle model with Pacejka-style tyre curves, a friction ellipse, longitudinal and lateral load transfer, a 38/62 AWD split, a 6-speed box, a handbrake that breaks rear grip, and a boost that charges while you hold a drift.
-- **Autopilot**: a Stanley-style path controller that follows a racing line, with speed taken from a curvature/visibility envelope and handbrake flicks for the hairpins.
-- **Cockpit, all in 3D (no 2D HUD)**:
-  - roll cage, dash, binnacle and a canvas-textured tacho with an LED gear digit and speed readout;
-  - 10 shift lights and a 12-LED boost bar;
-  - an animated steering wheel with gloved hands that slide on the rim;
-  - shifter, handbrake, and a co-driver holding pace notes.
-- **Windshield rain**:
-  - a CPU drop simulation (births, sliding, trails, merging, spray bursts) rendered into a drop map;
-  - the glass shader refracts the outside view through each drop;
-  - twin wipers on a ~1.6 s cycle, with the cleared arcs computed analytically per pixel. Each point fades back from clean to hazy according to the time since a blade last passed it.
-- **Wet asphalt**: planar reflection from an oblique-clipped mirror camera, procedural puddles shared between the CPU and the GLSL, rain ripples, and roughness-driven reflection blur.
-- **Forest**: thousands of instanced conifers with near and far LOD, chunked at 128 m for frustum culling, plus ferns, grass, mossy boulders, logs, marker posts with retro-reflectors, corner chevrons and a timber bridge over a creek. Canopy openness along the stage drives the exposure.
-- **Post-processing**: HalfFloat MSAA targets, radial speed blur that masks out the cabin, a filmic tone curve, a grade, vignette and grain.
-- **Spatialized procedural audio**: HRTF panners in the cabin for the engine (boxer wobble, turbo whine, wastegate flutter, exhaust pops), rain on the roof and glass, tyre hiss, wind, gravel pings, rattles, and the wiper squeak and thump.
-- **Robustness**: recovers from `webglcontextlost` and degrades through the quality tiers.
+## On stage
 
-## Debug hooks
+- The 120 Hz simulation models a turbocharged flat-four with six short ratios, all-wheel drive and a centre coupling that shifts torque with grip. Four tyre contact patches sample water, gravel, mud and timber. The turbo builds pressure with the accelerator. The drift-charged boost is a separate gameplay bonus.
+- The shoulder camera follows the driver's helmet, harness and steering rig. The driver's-eye camera reveals the co-driver's pace notes and a live rearview mirror. Both views share the same animated hands, shifter, hydraulic handbrake, shift lights and digital instruments.
+- A 60 Hz simulation moves and merges drops on the windshield. One blade clears the curved glass over a 1.64 second cycle. Each part of the sweep collects new droplets according to the time since the last pass.
+- The road shader combines aggregate, tyre wear, repaired cracks, gravel edges, puddles and clipped planar reflections. The reflection plane follows the slope and banking. The timber bridge has its own surface response.
+- The mixed forest uses instanced conifers, alders, overhanging branches, ferns and grasses. The roadside trees fade out before their groups leave the visible range. Local canopy cover affects cabin lighting and exposure.
+- Seven breaks in the canopy reveal three mountain ridges. The two nearer slopes share spruce silhouettes with the roadside trees. The ridges stay fixed in world space across both cameras, the rearview mirror and reflections. Look for the widest view approaching the bridge at 1,671 m.
+- High uses multisampled exterior and cabin buffers and depth-based contact shadows. The final pass applies a filmic curve and directs peripheral motion blur along the car's travel.
+- The driver's gloves have individual curled fingers and opposed thumbs attached to the rim. Each wrist flexes toward the elbow as the driver turns.
+- Web Audio mixes 26 cues generated with Sound, edited and looped locally. Engine pitch follows RPM, the turbo responds to load and the wiper follows the visible blade. Wheel slip, road surface, impacts and vehicle speed drive the rest of the cabin mix.
 
-`window.OVERCAST` exposes `hideTitle()`, `setS(s, {speed, d, auto})`, `setDrift({...})`, `setWiper(phase)`, `freeze()`, `stats()`, `car` and `T` (the track tables).
+## Debug and visual checks
 
-## Layout
+`window.OVERCAST` exposes `hideTitle()`, `setS(s, {speed, d, auto})`, `setDrift({...})`, `setWiper(phase)`, `freeze()`, `stats()`, `car` and `T`. Use `stats()` to check the active view, FOV, internal resolution, quality, render counts and audio context.
 
-```
-index.html, style.css
-src/   main.js · stage.js · physics.js · world.js · cockpit.js · rain.js · shaders.js · audio.js · input.js
-assets/  procedurally baked textures (≈1.3 MB)
-tools/   texture baker, physics sims, headless screenshot harness
-vendor/  three.module.min.js (r169, MIT)
-```
-
-## v2 photorealism pass
-
-- **Textures**: wet cracked asphalt with tar seams, mossy fir bark, needle and mud verges, a real fir-bough and sword-fern alpha atlas, flocked alcantara, Nomex twill and 2x2 carbon. Each one ships with a Sobel-baked normal map, and the asphalt also has a roughness map.
-- **Cockpit** (`src/cockpit.js` + `src/cockpit_geo.js`): the geometry is built from variable-section sweeps, rounded boxes and lathes.
-  - Roll cage: satin-charcoal tube with SFI foam padding, welded gussets and weld beads.
-  - Dash and controls: alcantara dash with a sculpted binnacle, a carbon switch panel with metal toggles, a guarded ignition and a starter button, and a coiled intercom cable. There is a machined sequential shifter with a stitched boot, and a hydraulic handbrake with a master cylinder and a knurled anodised grip.
-  - Wheel and driver: a deep-dish suede wheel with a red TDC band, anodised spokes and hex bolts. The gloves have articulated fingers, knuckle pads and gauntlet cuffs, and the Nomex sleeves have folds.
-  - Co-driver: a liveried helmet with a sun peak, visor strip, ear cups and boom mic, plus a HANS collar and a 6-point harness. They hold spiral-bound pace notes printed by canvas.
-- **Forest tunnel**: the first row of trunks sits on the ditch line, and overhanging wet limbs arch over the road, leaving a narrow strip of bright overcast sky. The scene also has photographic bough cards with sky translucency and bark normal mapping.
-- **Wet tarmac**: the road is near-black and wet, with polished tyre lanes, gravel and needle spill at the edges, rain ripples and streaked planar reflections. The halogen headlight cones are subtle.
-- **Glass**: drops behave as inverted fisheye lenses, with dark rims, cool-sky crescents and caustics. Outside the wiped arcs, fine beads mist the glass. The windshield has a sun strip and slim prism wiper arms and blades.
-- **Post**: ACES-fitted print curve, cool-shadow grade, gentle vignette, and about 1% display-space micro-grain, so there is no more static in the shadows.
+See the [visual review](docs/visual-review.md) for the original rendering pass and the [rally review](docs/rally-review.md) for the subsequent hands, handling and sound checks. Browser review tools require Playwright Core and Chrome. The game itself has no installation step.

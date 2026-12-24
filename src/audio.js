@@ -1,97 +1,252 @@
-// OVERCAST — procedural, spatialised cockpit foley (Web Audio). Every source is a PannerNode placed
-// inside the cabin around a fixed listener at the driver's head; nothing is sampled, everything is synthesised.
+// Cockpit sound. All sources are edited recordings from the bundled Sound bank.
+// The graph follows the car. No audio callback modifies simulation state.
+import { GLASS } from './shaders.js';
+
+const motor = new Set(['idle','block','pipe','intake','race']);
+const cues = [...motor,'gearbox','spool','wind','rubber','roof','skid','gravel',
+  'shiftUp','shiftDown','rattle','strike','lever','stone','blade','park','water',
+  'vent','pop','crackle','thud','board'];
+
+const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
+function fade(lo, hi, x) {
+  const u = clamp((x - lo) / (hi - lo));
+  return u * u * (3 - 2 * u);
+}
+
+async function read(name) {
+  const response = await fetch(new URL('../assets/audio/rally.' + name, import.meta.url));
+  if (!response.ok) throw new Error('Missing rally sound bank (' + response.status + ')');
+  return name === 'json' ? response.json() : response.arrayBuffer();
+}
+
+// Keep the network fetch off the startup path. Only unlock Web Audio in response
+// to a player gesture. Decode once, accounting for device sample-rate conversion.
+async function unpack(ctx, [manifest, bytes]) {
+  const bank = await ctx.decodeAudioData(bytes);
+  const ratio = bank.sampleRate / manifest.sampleRate;
+  const clips = {};
+  for (const name of cues) {
+    const [offset, length] = manifest.cues[name] || [];
+    const a = Math.round(offset * ratio), b = Math.round((offset + length) * ratio);
+    if (!(a >= 0 && b > a && b <= bank.length)) throw new Error('Invalid sound cue ' + name);
+    const clip = ctx.createBuffer(1, b-a, bank.sampleRate);
+    clip.copyToChannel(bank.getChannelData(0).subarray(a,b),0);
+    clips[name] = clip;
+  }
+  return clips;
+}
+
 export class CockpitAudio {
-  constructor() { this.ctx = null; this.muted = false; this.lastWipe = [0, 0]; this.splashPrev = 0; this.gravT = 0; this.ratT = 0; }
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.status = 'loading';
+    this.live = new Set();
+    this.counts = {};
+    this.loops = {};
+    this.reset();
+    this.bank = Promise.all([read('json'), read('wav')]).then(bank => {
+      if (this.status === 'loading') this.status = 'buffered';
+      return bank;
+    }).catch(e => this.fail(e));
+    document.addEventListener('visibilitychange', () => this.volume());
+  }
+
+  fail(error) {
+    this.status = 'unavailable';
+    console.warn('Rally audio unavailable', error);
+    return null;
+  }
+
   start() {
-    if (this.ctx) { if (this.ctx.state !== 'running') this.ctx.resume(); return; }
-    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    const c = this.ctx = new AC();
-    c.listener.positionX ? (c.listener.positionX.value = -0.3, c.listener.positionY.value = 1.2, c.listener.positionZ.value = 0.5) : c.listener.setPosition(-0.3, 1.2, 0.5);
-    const comp = c.createDynamicsCompressor(); comp.threshold.value = -16; comp.ratio.value = 4; comp.connect(c.destination);
-    this.master = c.createGain(); this.master.gain.value = this.muted ? 0 : 0.8; this.master.connect(comp);
-    // short slap-back "cabin" echo
-    const dl = c.createDelay(0.1); dl.delayTime.value = 0.011; const fb = c.createGain(); fb.gain.value = 0.18; const wet = c.createGain(); wet.gain.value = 0.25;
-    this.bus = c.createGain(); this.bus.connect(this.master); this.bus.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(this.master);
-    const len = c.sampleRate * 2, nb = c.createBuffer(1, len, c.sampleRate), d = nb.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0;
-    for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; b0 = 0.997 * b0 + w * 0.03; b1 = 0.985 * b1 + w * 0.06; b2 = 0.95 * b2 + w * 0.15; d[i] = (b0 + b1 + b2 + w * 0.2) * 0.5; }
-    this.noise = nb;
-    const pan = (x, y, z) => { const p = c.createPanner(); p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.refDistance = 0.6; p.rolloffFactor = 0.8;
-      if (p.positionX) { p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; } else p.setPosition(x, y, z); p.connect(this.bus); return p; };
-    const loop = (filterType, freq, q, dest, gain = 0) => { const s = c.createBufferSource(); s.buffer = nb; s.loop = true; s.playbackRate.value = 0.7 + Math.random() * 0.6;
-      const f = c.createBiquadFilter(); f.type = filterType; f.frequency.value = freq; f.Q.value = q; const g = c.createGain(); g.gain.value = gain;
-      s.connect(f); f.connect(g); g.connect(dest); s.start(); return { f, g }; };
-    // engine: flat-four firing harmonics -> soft clip -> throttle-opened lowpass
-    const ePan = pan(0, 0.5, -1.4);
-    this.eng = c.createGain(); this.eng.gain.value = 0;
-    const shaper = c.createWaveShaper(); const curve = new Float32Array(1024); for (let i = 0; i < 1024; i++) { const x = i / 512 - 1; curve[i] = Math.tanh(x * 2.2); } shaper.curve = curve;
-    this.eLP = c.createBiquadFilter(); this.eLP.type = 'lowpass'; this.eLP.frequency.value = 900; this.eLP.Q.value = 3;
-    this.oscs = [['sawtooth', 1, 0.35], ['square', 0.5, 0.3], ['sawtooth', 2, 0.18], ['triangle', 3, 0.1]].map(([t, m, g]) => {
-      const o = c.createOscillator(); o.type = t; const gg = c.createGain(); gg.gain.value = g; o.connect(gg); gg.connect(shaper); o.start(); return { o, m };
-    });
-    // boxer burble: amplitude wobble at half firing rate
-    this.wob = c.createOscillator(); this.wobG = c.createGain(); this.wobG.gain.value = 0.25; this.wob.connect(this.wobG);
-    const am = c.createGain(); am.gain.value = 0.75; this.wobG.connect(am.gain); this.wob.start();
-    shaper.connect(am); am.connect(this.eLP); this.eLP.connect(this.eng); this.eng.connect(ePan);
-    this.intake = loop('bandpass', 600, 1.2, ePan);
-    // turbo spool whine
-    this.turbo = c.createOscillator(); this.turbo.type = 'sine'; this.turboG = c.createGain(); this.turboG.gain.value = 0; this.turbo.connect(this.turboG); this.turboG.connect(ePan); this.turbo.start();
-    this.flutter = loop('bandpass', 1800, 4, ePan);
-    this.fl = c.createOscillator(); this.fl.frequency.value = 26; const flg = c.createGain(); flg.gain.value = 0; this.fl.connect(flg); flg.connect(this.flutter.g.gain); this.fl.start(); this.flG = flg;
-    this.exPan = pan(0.2, 0.35, 2.1);
-    // rain on roof + glass, tyre hiss, wind
-    this.rainRoof = loop('bandpass', 2400, 0.5, pan(0, 1.55, 0), 0.0);
-    this.rainGlass = loop('highpass', 3500, 0.6, pan(0, 1.1, -0.9), 0.0);
-    this.hiss = loop('highpass', 1400, 0.7, pan(0, 0.15, 0.2), 0);
-    this.wind = loop('bandpass', 500, 0.6, pan(0, 1.3, -0.6), 0);
-    this.road = loop('lowpass', 160, 0.8, pan(0, 0.1, 0), 0);
-    this.pans = { wipL: pan(-0.45, 0.95, -1.0), wipR: pan(0.2, 0.95, -1.0), archFL: pan(-0.8, 0.35, -1.3), archFR: pan(0.8, 0.35, -1.3), archRL: pan(-0.8, 0.35, 1.2), archRR: pan(0.8, 0.35, 1.2), dash: pan(0.15, 0.85, -0.7), floor: pan(0, 0.1, -1.0) };
-  }
-  burst(dest, dur, type, freq, gain, q = 1) {
-    const c = this.ctx, s = c.createBufferSource(); s.buffer = this.noise; s.playbackRate.value = 0.8 + Math.random() * 0.6;
-    const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; const g = c.createGain(); const t = c.currentTime;
-    g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
-    s.connect(f); f.connect(g); g.connect(dest); s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.05);
-  }
-  chirp(dest, f0, f1, dur, gain) { // wiper rubber squeak
-    const c = this.ctx, o = c.createOscillator(), g = c.createGain(), bp = c.createBiquadFilter(), t = c.currentTime;
-    o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t); o.frequency.linearRampToValueAtTime(f1, t + dur);
-    bp.type = 'bandpass'; bp.frequency.value = (f0 + f1) / 2; bp.Q.value = 8;
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + dur * 0.3); g.gain.linearRampToValueAtTime(0, t + dur);
-    o.connect(bp); bp.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.02);
-  }
-  setMuted(m) { this.muted = m; if (this.master) this.master.gain.setTargetAtTime(m ? 0 : 0.8, this.ctx.currentTime, 0.05); }
-  update(dt, car, rain) {
-    if (!this.ctx || this.ctx.state !== 'running') return;
-    const t = this.ctx.currentTime, k = 0.04, sp = Math.abs(car.u), set = (p, v, tc = k) => p.setTargetAtTime(v, t, tc);
-    const f0 = car.rpm / 60 * 2;
-    for (const o of this.oscs) set(o.o.frequency, f0 * o.m, 0.015);
-    set(this.wob.frequency, f0 * 0.5, 0.02);
-    set(this.eLP.frequency, 500 + car.throttle * 2600 + car.rpm * 0.15);
-    set(this.eng.gain, 0.16 + car.throttle * 0.22 + (car.boosting ? 0.08 : 0));
-    set(this.intake.f.frequency, 300 + car.rpm * 0.18); set(this.intake.g.gain, 0.02 + car.throttle * 0.05);
-    set(this.turbo.frequency, 1800 + car.rpm * 0.95); set(this.turboG.gain, (car.throttle * Math.max(0, car.rpm - 3000) / 5000) * (car.boosting ? 0.05 : 0.022));
-    set(this.flG.gain, car.liftOff * 0.18); set(this.flutter.g.gain, car.liftOff * 0.05);
-    if (car.pop > 0.95 || (car.boosting && Math.random() < 0.08)) { this.burst(this.exPan, 0.09, 'lowpass', 700, 0.5); if (Math.random() < 0.6) this.burst(this.exPan, 0.06, 'bandpass', 1200, 0.35, 2); }
-    const r = rain ? rain.intensity : 1;
-    set(this.rainRoof.g.gain, 0.05 * r); set(this.rainGlass.g.gain, (0.03 + sp * 0.001) * r);
-    set(this.hiss.g.gain, Math.min(0.12, sp * 0.004)); set(this.hiss.f.frequency, 900 + sp * 40);
-    set(this.wind.g.gain, Math.min(0.1, sp * sp * 0.00006)); set(this.wind.f.frequency, 300 + sp * 12);
-    set(this.road.g.gain, Math.min(0.25, sp * 0.008) * (car.surfF === 'tar' ? 0.6 : 1.3));
-    // wiper: squeak through mid-sweep, thump at each reversal
-    if (rain) {
-      const a = rain.wAng[0], pa = this.lastWipe[0];
-      if ((pa < 0.9 && a >= 0.9) || (pa > 0.9 && a <= 0.9)) { this.chirp(this.pans.wipL, 1700, 2300, 0.22, 0.03); this.chirp(this.pans.wipR, 1900, 2600, 0.2, 0.025); }
-      if ((pa < 1.72 && a >= 1.72) || (pa > 0.05 && a <= 0.05)) { this.burst(this.pans.wipL, 0.07, 'lowpass', 220, 0.25); }
-      this.lastWipe[0] = a;
+    if (this.status === 'unavailable') return;
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') this.ctx.resume().catch(() => {});
+      return;
     }
-    // puddle splash bursts, gravel pings, rattles
-    if (car.splash > 0.4 && car.splash > this.splashPrev + 0.05) { this.burst(this.pans.floor, 0.5, 'lowpass', 1400, 0.5 * car.splash); this.burst(this.pans.archFL, 0.3, 'bandpass', 2500, 0.2, 0.8); }
-    this.splashPrev = car.splash;
-    this.gravT -= dt;
-    if (car.gravel > 0.1 && this.gravT <= 0) { this.gravT = 0.01 + Math.random() * 0.08 / car.gravel; const arch = ['archFL', 'archFR', 'archRL', 'archRR'][Math.floor(Math.random() * 4)]; this.burst(this.pans[arch], 0.025, 'highpass', 3000 + Math.random() * 3000, 0.4 * car.gravel, 2); }
-    this.ratT -= dt;
-    if (Math.abs(car.bumpV) > 0.25 && this.ratT <= 0) { this.ratT = 0.05 + Math.random() * 0.1; this.burst(this.pans.dash, 0.03, 'bandpass', 900 + Math.random() * 1500, 0.15, 6); }
-    if (car.wallHit > 0.3) { this.burst(this.pans.floor, 0.4, 'lowpass', 300, car.wallHit); car.wallHit *= 0.5; }
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return this.fail('Web Audio is unavailable');
+    try {
+      const ctx = this.ctx = new Context({latencyHint:'interactive'});
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10; limiter.knee.value = 6; limiter.ratio.value = 8;
+      limiter.attack.value = 0.003; limiter.release.value = 0.13;
+      this.master = ctx.createGain();
+      this.master.gain.value = 0;
+      limiter.connect(this.master).connect(ctx.destination);
+
+      this.bus = ctx.createGain();
+      this.bus.connect(limiter);
+      // Two short, filtered early reflections from the side glass.
+      const cabin = ctx.createBiquadFilter();
+      cabin.frequency.value = 2400;
+      this.bus.connect(cabin);
+      for (const [pan, time] of [[-0.76,0.0072],[0.74,0.0128]]) {
+        const echo = ctx.createDelay(0.03), g = ctx.createGain(), p = ctx.createStereoPanner();
+        echo.delayTime.value = time; g.gain.value = 0.105; p.pan.value = pan;
+        cabin.connect(echo).connect(g).connect(p).connect(limiter);
+      }
+      this.engine = ctx.createBiquadFilter();
+      this.engine.frequency.value = 1200; this.engine.Q.value = 0.2;
+      this.engine.connect(this.bus);
+      this.bank.then(async bank => {
+        this.bank = null;
+        if (!bank) return;
+        this.clips = await unpack(ctx, bank);
+        this.status = 'ready';
+        this.volume();
+      }).catch(e => this.fail(e));
+    } catch (error) { this.fail(error); }
+  }
+
+  volume() {
+    if (!this.master) return;
+    const t = this.ctx.currentTime;
+    const gain = this.status === 'ready' && !this.muted && !document.hidden ? 0.78 : 0;
+    this.master.gain.setTargetAtTime(gain, t, 0.016);
+  }
+
+  setMuted(value) { this.muted = value; this.volume(); }
+
+  reset() {
+    this.previous = null;
+    this.until = {};
+    for (const voice of this.live) {
+      voice.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.004);
+      voice.source.stop(this.ctx.currentTime + 0.023);
+    }
+  }
+
+  // All sources share decoded PCM. Engine, tyres and rainfall loop seamlessly.
+  // Individual short events free their graph when the last sample plays.
+  voice(name, pan, gain, pitch, looping, offset = 0) {
+    const c = this.ctx, source = c.createBufferSource();
+    source.buffer = this.clips[name];
+    source.loop = looping;
+    source.playbackRate.value = pitch;
+    const level = c.createGain(), panner = c.createStereoPanner();
+    level.gain.value = gain; panner.pan.value = pan;
+    source.connect(level).connect(panner);
+    panner.connect(motor.has(name) ? this.engine : this.bus);
+    const voice = {source, gain:level, panner};
+    if (!looping) {
+      this.live.add(voice);
+      source.onended = () => {
+        source.disconnect(); level.disconnect(); panner.disconnect();
+        this.live.delete(voice);
+      };
+    }
+    source.start(0, offset * source.buffer.duration);
+    return voice;
+  }
+
+  bed(name, level, pitch, pan = 0, key = name, offset = 0) {
+    const t = this.ctx.currentTime;
+    let v = this.loops[key];
+    if (!v) {
+      if (level <= 0.0001) return;
+      v = this.loops[key] = this.voice(name, pan, 0, pitch, true, offset);
+    }
+    if (v.level !== level) {
+      v.gain.gain.setTargetAtTime(level, t, v.level > level ? 0.026 : 0.038);
+      v.level = level;
+    }
+    if (v.pitch !== pitch) {
+      v.source.playbackRate.setTargetAtTime(pitch, t, 0.018);
+      v.pitch = pitch;
+    }
+    if (v.pan !== pan) { v.panner.pan.setTargetAtTime(pan, t, 0.035); v.pan = pan; }
+  }
+
+  hit(name, level, pitch, pan, cooldown = 0.1) {
+    const t = this.ctx.currentTime;
+    if (this.muted || document.hidden || this.live.size >= 14 || t < (this.until[name] || 0)) return;
+    this.until[name] = t + cooldown;
+    this.counts[name] = (this.counts[name] || 0) + 1;
+    return this.voice(name, pan, level, pitch, false);
+  }
+
+  update(car, rain) {
+    if (this.status !== 'ready' || this.ctx.state !== 'running') return;
+    const rpm = car.rpm, speed = Math.hypot(car.u,car.w);
+    const revs = clamp(rpm/7800);
+    const load = car.throttle * (1 - 0.86*fade(0.015,0.09,car.shiftT));
+    const pressure = car.turbo, lift = 1 - load;
+    const boostGain = car.boosting ? 1.18 : 1;
+    const rolling = fade(0,7,speed);
+    const t = this.ctx.currentTime;
+    const wood = car.surfF === 'wood' || car.surfR === 'wood';
+    const side = clamp(car.d*0.24,-0.8,0.8);
+
+    // Reference speeds follow the firing harmonics measured on the samples.
+    // Keep the deeper exhaust present under the induction bark on acceleration.
+    const idle = 1 - fade(1250,2550,rpm);
+    const pull = fade(1950,4450,rpm);
+    const high = fade(4750,7050,rpm);
+    const power = (0.42 + 0.58*load) * boostGain;
+    this.engine.frequency.setTargetAtTime(900 + revs*1350 + load*4400, t, 0.034);
+    this.bed('idle', idle*(0.56+0.2*load), clamp(rpm/1080,0.8,2), -0.06);
+    this.bed('pipe', (1-idle)*(0.74-0.36*pull)*power, clamp(rpm/3840,0.38,2.1), 0.12);
+    this.bed('block', (1-idle)*(0.54+0.035*lift), clamp(rpm/4570,0.38,1.78), -0.12);
+    this.bed('race', pull*(0.16+0.48*load)*boostGain, clamp(rpm/5590,0.42,1.46), -0.03);
+    this.bed('intake', high*(0.04+0.28*load), clamp(rpm/7260,0.5,1.13), 0.13);
+    this.bed('gearbox', rolling*(0.045+0.047*lift+0.045*car.brake), clamp(0.24+speed*0.014,0.24,1.04), 0.24);
+    this.bed('spool', pressure**2*(0.036+0.024*load+(car.boosting?0.083:0)), (0.49+pressure*0.44+0.08*revs)*boostGain, -0.25);
+
+    // The two sides use different parts of the same bed, without a fixed
+    // inter-channel delay. A stationary car still has rain but no road noise.
+    const wet = rain.intensity;
+    this.bed('roof',wet*0.137,0.92,-0.76);
+    this.bed('roof',wet*(0.109+0.0015*speed),1.103,0.7,'glass',0.38);
+    this.bed('wind',clamp((speed/42)**2)*0.18,0.61+speed*0.012,-0.38);
+    const road = rolling*(0.038+0.0023*speed+0.087*car.splash)*(wood?0.64:1);
+    this.bed('rubber',road,0.58+speed*0.017,0.58);
+    this.bed('rubber',road*0.87,0.55+speed*0.016,-0.58,'left',0.53);
+    this.bed('gravel',car.gravel*0.62,0.62+speed*0.015,side);
+    this.bed('skid',car.scrub**1.4*(0.18+car.hb*0.092)*(1-0.78*car.gravel),
+      0.52+0.17*car.scrub+0.003*speed,clamp(-car.ay/18,-0.62,0.62));
+
+    const prev = this.previous;
+    const phase = rain.wt < GLASS.TU ? 1 : rain.wt < GLASS.TU + GLASS.TD ? -1 : 0;
+    if (prev) {
+      if (car.gear !== prev.gear) {
+        const up = car.gear > prev.gear;
+        this.hit(up?'shiftUp':'shiftDown',up?0.41:0.48,1.52+revs*0.25,0.29);
+        if (up && pressure > 0.45) this.hit('vent',0.17*pressure,2.34,-0.24,0.35);
+        if (car.pop > 0.1 || (up && pressure>0.8)) this.hit('pop',0.28,0.82+revs*0.18,0.13,0.29);
+      }
+      if (car.liftOff > 0.36 && prev.lift < 0.3) {
+        this.hit('vent',0.27*car.liftOff,1.27+revs*0.39,-0.29,0.48);
+        if (rpm > 4700) this.hit('crackle',0.19*car.liftOff,1.15+revs*0.23,0.14,0.75);
+      }
+      if ((car.hb>0.43)!==prev.hb) this.hit('lever',0.48,car.hb>0.43?0.89:1.31,0.34);
+      if (phase !== prev.phase) {
+        if (phase !== 0) {
+          const direction = phase === 1 ? 1 : -1;
+          const duration = phase === 1 ? GLASS.TU : GLASS.TD;
+          const blade = this.hit('blade',(phase===1?0.07:0.057)*wet,this.clips.blade.duration/duration,direction*0.49);
+          if (blade) {
+            blade.panner.pan.setValueAtTime(direction*0.49, t);
+            blade.panner.pan.linearRampToValueAtTime(-direction*0.49, t+duration);
+          }
+        }
+        if (phase !== 1) this.hit('park',phase===0?0.083:0.052,phase===0?1:1.29,phase===0?0.35:-0.35);
+      }
+      if (car.splash>0.62 && prev.splash<=0.62) this.hit('water',0.127*rolling,1.28+speed*0.022,side,0.65);
+      if (car.wallHit>0.1 && prev.impact<=0.1) {
+        this.hit('thud',car.wallHit*1.13,0.9,side,0.39);
+        this.hit('strike',car.wallHit*0.77,0.64,side,0.45);
+      }
+      if (wood && !prev.wood) this.hit('thud',0.28*rolling,1.54,0);
+    }
+    if (wood && speed>1) this.hit('board',0.089*rolling,1.2+0.02*speed,0,clamp(2.6/speed,0.08,0.36));
+    if (Math.abs(car.bumpV)>0.047) this.hit('rattle',clamp(Math.abs(car.bumpV)*1.7,0.046,0.31),1.34,0.35,0.29);
+    if (car.gravel>0.1) {
+      const hash = Math.abs(Math.sin(car.odo*17.37));
+      this.hit('stone',car.gravel*(0.046+hash*0.18),0.87+hash*0.43,side,0.07+hash*0.13);
+    }
+    this.previous = {phase, gear:car.gear, lift:car.liftOff, splash:car.splash,
+      impact:car.wallHit, wood, hb:car.hb>0.43};
   }
 }

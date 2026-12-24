@@ -17,8 +17,8 @@ const TIERS = {
   mid: { name: 'mid', dpr: Math.min(devicePixelRatio || 1, 1.25), refl: 0.4, msaa: 2, treeDensity: 1.0, tiers: 9, fernDensity: 0.6, terrainStep: 2.0 },
   low: { name: 'low', dpr: Math.min(devicePixelRatio || 1, 0.85), refl: 0.3, msaa: 0, treeDensity: 0.7, tiers: 7, fernDensity: 0.35, terrainStep: 2.5 },
 };
-let tier = TIERS[qs.get('q')] || (coarse ? TIERS.mid : TIERS.high);
-const forced = !!TIERS[qs.get('q')];
+const forced = Object.hasOwn(TIERS,qs.get('q'));
+let tier = forced ? TIERS[qs.get('q')] : (coarse ? TIERS.mid : TIERS.high);
 if (coarse) document.body.classList.add('touch');
 
 const canvas = document.getElementById('c');
@@ -48,31 +48,49 @@ const world = new THREE.Scene(), cabin = new THREE.Scene();
 const W = buildWorld(world, tex, tier);
 const cockpit = new Cockpit(tex);
 world.add(cockpit.exterior); cabin.add(cockpit.interior);
-const rain = new Rain(renderer);
+const rain = new Rain(renderer, tier.name === 'high' ? [1536, 984] : tier.name === 'mid' ? [1024, 656] : [768, 492]);
 cockpit.glassMat.uniforms.tDrops.value = rain.rt.texture;
 
-const camOut = new THREE.PerspectiveCamera(58, 1, 0.3, 1200);
+const worldFar = 4000; // includes the outer peaks from both sides of the loop
+const rearCam = new THREE.PerspectiveCamera(16, 4.54, 0.4, worldFar);
+const camOut = new THREE.PerspectiveCamera(58, 1, 0.3, worldFar);
 const camIn = new THREE.PerspectiveCamera(58, 1, 0.02, 8);
 const mirrorCam = new THREE.PerspectiveCamera();
 const RT = (w, h, o = {}) => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, ...o });
-let rtRefl = RT(4, 4), rtOut = RT(4, 4, { samples: tier.msaa }), rtScene = RT(4, 4);
+const rtRear = RT(320, 72);
+cockpit.M.mirror.uniforms.rear.value = rtRear.texture;
+const rtRefl = RT(4, 4), rtOut = RT(4, 4, { samples: tier.msaa }), rtScene = RT(4, 4, { samples: tier.msaa });
+const contacts = tier.name === 'high' && qs.get('contacts') !== 'off';
+if (contacts) rtScene.depthTexture = new THREE.DepthTexture(4,4,THREE.UnsignedIntType);
 const fs = (m) => { const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m); q.frustumCulled = false; const s = new THREE.Scene(); s.add(q); return s; };
-const blit = blitMaterial(), post = postMaterial();
+const blit = blitMaterial(), post = postMaterial(contacts);
+if (contacts) post.uniforms.tDepth.value = rtScene.depthTexture;
 const blitScene = fs(blit), postScene = fs(post), orth = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 blit.uniforms.t.value = rtOut.texture;
+U.tCabinView.value = rtOut.texture;
 cockpit.glassMat.uniforms.tOutside.value = rtOut.texture; cockpit.sideMat.uniforms.tOutside.value = rtOut.texture;
 
-let vw = 1, vh = 1;
+// Car axes in metres: +X to the passenger, +Y up, -Z ahead. The shoulder
+// camera occupies the passenger's space. A narrow display favours the driver's eye.
+const shoulderView = () => camMode === 'shoulder';
+let vw = 1, vh = 1, camMode = qs.get('camera');
+let zoom = 0, cameraSelected = ['driver','shoulder'].includes(camMode);
+function viewFov() {
+  const aspect = vw / vh;
+  const base = shoulderView() ? 43 + 13 * (1 - THREE.MathUtils.smoothstep(aspect, 1, 1.56)) : 52;
+  return base + Math.max(0, 1 - aspect) * 42 + zoom;
+}
 function resize() {
   vw = innerWidth; vh = innerHeight;
-  renderer.setSize(vw, vh, false); canvas.style.width = vw + 'px'; canvas.style.height = vh + 'px';
+  if (!cameraSelected) camMode = vw / vh >= 1.45 ? 'shoulder' : 'driver';
+
   const w = Math.max(2, Math.floor(vw * tier.dpr)), h = Math.max(2, Math.floor(vh * tier.dpr));
   renderer.setSize(w, h, false); canvas.style.width = vw + 'px'; canvas.style.height = vh + 'px';
-  rtOut.setSize(w, h); rtScene.setSize(w, h); rtRefl.setSize(Math.floor(w * tier.refl), Math.floor(h * tier.refl));
-  U.uReflPx.value.set(1 / (w * tier.refl), 1 / (h * tier.refl));
+  rtOut.setSize(w, h); rtScene.setSize(w, h); rtRefl.setSize(Math.max(1,Math.floor(w * tier.refl)), Math.max(1,Math.floor(h * tier.refl)));
+  U.uReflPx.value.set(1 / rtRefl.width, 1 / rtRefl.height);
   cockpit.glassMat.uniforms.uRes.value.set(w, h); cockpit.sideMat.uniforms.uRes.value.set(w, h);
   const asp = vw / vh;
-  const fov = asp >= 1 ? 58 : Math.min(80, 58 + (1 - asp) * 42);
+  const fov = viewFov();
   for (const c of [camOut, camIn]) { c.aspect = asp; c.fov = fov; c.updateProjectionMatrix(); }
   post.uniforms.uAspect.value = asp;
 }
@@ -82,16 +100,27 @@ addEventListener('resize', resize); resize();
 const car = new Car(), ap = new Autopilot();
 car.reset(70, 0, 21);
 const input = new Input(), audio = new CockpitAudio();
-let auto = true, autoBlend = 1, camMode = 0, frozen = false, acc = 0, running = true, titleOn = true, frames = 0, fps = 60, lastT = performance.now(), simTime = 0, slowT = 0;
+let auto = true, autoBlend = 1, frozen = false, acc = 0, running = true, titleOn = true, frames = 0, fps = 60, lastT = performance.now(), simTime = 0, slowT = 0;
 const title = document.getElementById('title');
 function hideTitle() { if (!titleOn) return; titleOn = false; title.classList.add('gone'); }
-setTimeout(hideTitle, 9000);
+setTimeout(hideTitle, 5600);
 input.onAny = () => audio.start();
 input.onDrive = () => { if (auto) { auto = false; } hideTitle(); };
-input.onAuto = () => { auto = !auto; hideTitle(); };
-input.onCam = () => { camMode = (camMode + 1) % 2; };
+input.onAuto = () => { auto = !auto; ap.reset(); hideTitle(); };
+input.onCam = () => { camMode = shoulderView() ? 'driver' : 'shoulder'; cameraSelected = true; hideTitle(); };
 input.onMute = () => audio.setMuted(!audio.muted);
-input.onReset = () => { const lo = locate(car.x, car.z, car.s); car.reset(lo.s, 0, 0); };
+function resetVehicle(s, d, speed) {
+  car.reset(s, d, speed);
+  ap.reset();
+  input.reset();
+  audio.reset();
+  autoBlend = auto ? 1 : 0;
+  headLag.set(0,0,0);
+  nextRear = acc = zoom = cockpit.shiftAnim = cockpit.spin.rotation.z = 0;
+  cockpit.prevGear = car.gear;
+  post.uniforms.uBoost.value = post.uniforms.uBlur.value = 0;
+}
+input.onReset = () => resetVehicle(locate(car.x, car.z, car.s).s, 0, 0);
 title.addEventListener('pointerdown', () => { audio.start(); hideTitle(); });
 
 // ---------- per-frame helpers ----------
@@ -110,26 +139,41 @@ function poseCar() {
   for (const g of [cockpit.interior, cockpit.exterior]) { g.position.copy(carObj.position); g.quaternion.copy(carObj.quaternion); g.updateMatrixWorld(true); }
 }
 const headLag = new THREE.Vector3();
-function poseCamera(t) {
+function poseCamera(t, dt) {
   const sp = Math.abs(car.u);
-  headLag.x += (-car.ay * 0.0035 - headLag.x) * 0.08; headLag.y += (car.ax * 0.0015 - headLag.y) * 0.08;
-  const vib = (Math.sin(t * 53) * 0.5 + Math.sin(t * 87.3) * 0.5) * 0.0012 * Math.min(1, sp / 25) * (car.surfF === 'tar' ? 0.6 : 1.4);
-  const eye = camMode === 0 ? [-0.3, 1.2, 0.5] : [-0.08, 1.27, 0.95];
-  const boostPull = car.boosting ? 0.05 : 0;
-  tmpV.set(eye[0] + headLag.x, eye[1] + vib + car.bump * 0.4, eye[2] + headLag.y + boostPull);
-  const p = carObj.localToWorld(tmpV.clone());
-  const portrait = vw < vh;
-  eul.set((portrait ? -0.3 : -0.12) - car.pitch * 0.3, (portrait ? -0.04 : -0.14) + (camMode ? 0.12 : 0) + car.slip * 0.08, -car.roll * 0.2, 'YXZ');
+  const shoulder = shoulderView(), portrait = vw < vh;
+  cockpit.setShoulderView(shoulder);
+  const settle = 1 - Math.exp(-dt * 6);
+  headLag.x += (THREE.MathUtils.clamp(-car.ay * 0.0018, -0.024, 0.024) - headLag.x) * settle;
+  headLag.y += (THREE.MathUtils.clamp(car.ax * 0.0012, -0.02, 0.02) - headLag.y) * settle;
+  const vib = (Math.sin(t * 53) + Math.sin(t * 87.3)) * 0.0005 * Math.min(1, sp / 25) * (car.surfF === 'tar' ? 0.6 : 1.4);
+  zoom += ((car.boosting ? 3 : 0) - zoom) * settle;
+  if (shoulder) tmpV.set(0.096, 1.17, 0.819);
+  else tmpV.set(-0.32, 1.17, 0.49);
+  tmpV.x += headLag.x; tmpV.y += vib + car.bump * 0.3; tmpV.z += headLag.y + zoom * 0.01;
+  const p = carObj.localToWorld(tmpV);
+  const yaw = shoulder ? (portrait ? 0.155 : 0.136) : (portrait ? -0.018 : -0.045);
+  eul.set((portrait ? -0.225 : shoulder ? -0.123 : -0.12) - car.pitch * 0.3, yaw + car.slip * 0.08, -car.roll * 0.2, 'YXZ');
   tmpQ.setFromEuler(eul).premultiply(carObj.quaternion);
-  for (const c of [camOut, camIn]) { c.position.copy(p); c.quaternion.copy(tmpQ); c.updateMatrixWorld(true); }
-  const asp = vw / vh, base = asp >= 1 ? 58 : Math.min(80, 58 + (1 - asp) * 42);
-  const fov = base + (camMode ? 8 : 0) + (car.boosting ? 4 : 0);
-  if (Math.abs(camOut.fov - fov) > 0.05) { const f = camOut.fov + (fov - camOut.fov) * 0.1; for (const c of [camOut, camIn]) { c.fov = f; c.updateProjectionMatrix(); } }
+  const fov = viewFov();
+  for (const c of [camOut, camIn]) {
+    c.position.copy(p); c.quaternion.copy(tmpQ); c.updateMatrixWorld(true);
+    if (Math.abs(c.fov - fov) > 0.001) { c.fov = fov; c.updateProjectionMatrix(); }
+  }
+  // Project the direction of travel into this view for peripheral speed blur.
+  tmpV.set(Math.sin(car.slip),0,-Math.cos(car.slip)).applyQuaternion(carObj.quaternion);
+  tmpV.transformDirection(camOut.matrixWorldInverse).applyMatrix4(camOut.projectionMatrix);
+  post.uniforms.uFocus.value.set(0.5+0.5*tmpV.x,0.5+0.5*tmpV.y).clampScalar(0.05,0.95);
 }
 // planar mirror camera (oblique near plane clipped to the road plane under the car)
 const plane = new THREE.Plane(), nrm = new THREE.Vector3(0, 1, 0), p0 = new THREE.Vector3(), view = new THREE.Vector3(), target = new THREE.Vector3(), look = new THREE.Vector3(), rot = new THREE.Matrix4(), clip = new THREE.Vector4(), q4 = new THREE.Vector4();
 const texMat = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
 function updateMirror() {
+  // Fit a local tangent plane to the bank and grade, so the mirror horizon
+  // follows a climb instead of sliding independently through the wet road.
+  const i = (Math.floor(car.s) % LEN + LEN) % LEN;
+  const grade = (T.y[(i+4)%LEN] - T.y[(i+LEN-4)%LEN]) / 8;
+  nrm.set(T.tz[i]*T.bank[i] - T.tx[i]*grade, 1, -T.tx[i]*T.bank[i] - T.tz[i]*grade).normalize();
   p0.set(car.x, heightAt(car.s, car.d) + 0.01, car.z);
   const cp = camOut.position;
   view.subVectors(p0, cp).reflect(nrm).negate().add(p0);
@@ -148,6 +192,22 @@ function updateMirror() {
   mirrorCam.projectionMatrixInverse.copy(mirrorCam.projectionMatrix).invert();
 }
 
+// The driver mirror faces out through the hatch. Its small image can be
+// refreshed more slowly than the windshield. Cut to a fresh frame on view changes.
+const rearRotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.046, Math.PI, 0, 'YXZ'));
+let nextRear = 0;
+function renderRear() {
+  if (!cockpit.mirror.visible) { nextRear = 0; return; }
+  if (simTime < nextRear) return;
+  nextRear = simTime + (tier.name === 'high' ? 1/32 : 1/18);
+  rearCam.position.set(0,1.16,1.38).applyMatrix4(carObj.matrixWorld);
+  rearCam.quaternion.copy(carObj.quaternion).multiply(rearRotation);
+  W.sky.position.copy(rearCam.position);
+  U.uRear.value = true;
+  renderer.setRenderTarget(rtRear); renderer.clear(); renderer.render(world, rearCam);
+  U.uRear.value = false;
+}
+
 // ---------- loop ----------
 function frame() {
   if (!running) return;
@@ -158,18 +218,25 @@ function frame() {
   // adaptive quality: step the tier down if we can't hold ~28 fps
   if (!forced && frames > 120) { slowT = fps < 28 ? slowT + dt : 0; if (slowT > 3 && tier.dpr > 0.6) { tier = { ...tier, dpr: tier.dpr * 0.8, refl: Math.max(0.25, tier.refl * 0.85) }; slowT = 0; resize(); } }
 
-  const user = input.poll(dt);
-  autoBlend += ((auto ? 1 : 0) - autoBlend) * Math.min(1, dt * 3.5);
   if (!frozen) {
     acc += dt;
     while (acc >= DT) {
       acc -= DT;
-      const a = ap.drive(car), b = autoBlend;
-      const inp = b > 0.999 ? a : b < 0.001 ? user : { steer: user.steer * (1 - b) + a.steer * b, throttle: user.throttle * (1 - b) + a.throttle * b, brake: user.brake * (1 - b) + a.brake * b, hb: b > 0.5 ? a.hb : user.hb, boost: b > 0.5 ? a.boost : user.boost };
-      car.step(inp);
+      // Ramp the steering takeover at the same 120 Hz as the tyres. A player
+      // pressing the brake, handbrake or throttle gets the pedals immediately.
+      const user = input.poll(DT);
+      autoBlend = auto ? Math.min(1, autoBlend + DT / 0.25) : Math.max(0, autoBlend - DT / 0.08);
+      if (!autoBlend) car.step(user);
+      else {
+        const a = ap.drive(car);
+        const controls = auto ? a : user;
+        controls.steer = user.steer + (a.steer - user.steer) * autoBlend;
+        car.step(controls);
+      }
     }
   }
-  poseCar(); poseCamera(simTime);
+  poseCar(); poseCamera(simTime, dt);
+  W.updateVisibility(camOut.position);
   const site = at(car.s);
   U.uOpen.value += (site.open - U.uOpen.value) * Math.min(1, dt * 1.5);
   U.uWorldToCar.value.copy(carObj.matrixWorld).invert();
@@ -186,9 +253,12 @@ function frame() {
   // pass 1: planar reflection (no road, no car)
   updateMirror();
   for (const m of W.road) m.visible = false; cockpit.exterior.visible = false;
-  W.sky.position.copy(mirrorCam.position); U.tRefl.value = null;
+  W.sky.position.copy(mirrorCam.position); U.tRefl.value = null; U.uRear.value = true;
   renderer.setRenderTarget(rtRefl); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(world, mirrorCam);
-  for (const m of W.road) m.visible = true; cockpit.exterior.visible = true;
+  U.uRear.value = false;
+  for (const m of W.road) m.visible = true;
+  renderRear();
+  cockpit.exterior.visible = true;
   W.sky.position.copy(camOut.position);
   U.tRefl.value = rtRefl.texture;
   // pass 2: outside world + hood + wipers
@@ -201,11 +271,13 @@ function frame() {
   // post
   const sp = Math.abs(car.u);
   post.uniforms.tScene.value = rtScene.texture;
-  post.uniforms.uBlur.value += (Math.min(1, Math.max(0, (sp - 14) / 30)) * 0.55 + (car.boosting ? 0.4 : 0) - post.uniforms.uBlur.value) * 0.1;
-  post.uniforms.uBoost.value += ((car.boosting ? 1 : 0) - post.uniforms.uBoost.value) * 0.1;
+  post.uniforms.uDepth.value.set(camIn.near,camIn.far,camIn.projectionMatrix.elements[5]);
+  const smooth = 1 - Math.exp(-dt*6.3);
+  post.uniforms.uBlur.value += (Math.min(1, Math.max(0, (sp - 14) / 30)) * 0.55 + (car.boosting ? 0.4 : 0) - post.uniforms.uBlur.value) * smooth;
+  post.uniforms.uBoost.value += ((car.boosting ? 1 : 0) - post.uniforms.uBoost.value) * smooth;
   post.uniforms.uExposure.value = 1.0 + (1 - U.uOpen.value) * 0.35;
   renderer.setRenderTarget(null); renderer.clear(); renderer.render(postScene, orth);
-  audio.update(dt, car, rain);
+  audio.update(car, rain);
   frames++;
 }
 requestAnimationFrame(frame);
@@ -220,10 +292,10 @@ function cornerS(minR = 25, maxR = 60) {
 window.OVERCAST = {
   get frames() { return frames; },
   hideTitle,
-  setS(s, o = {}) { car.reset(s, o.d ?? 0, o.speed ?? 0); if (o.auto !== undefined) { auto = o.auto; autoBlend = auto ? 1 : 0; } },
+  setS(s, o = {}) { if (o.auto !== undefined) auto = o.auto; resetVehicle(s, o.d ?? 0, o.speed ?? 0); },
   setDrift(o = {}) {
     const s = o.s ?? cornerS(), k = T.k[s], sg = Math.sign(k);
-    car.reset(s - (o.back ?? 6), sg * 0.6, o.speed ?? 19);
+    resetVehicle(s - (o.back ?? 6), sg * 0.6, o.speed ?? 19);
     car.h += sg * (o.angle ?? 0.42); car.w = -sg * 7.5; car.r = sg * 0.55; car.steer = -sg * (o.counter ?? 0.3); car.gear = 3; car.rpm = 6400;
     car.boost = o.boost ?? 0.85; car.drift = 1; car.slip = Math.atan2(car.w, car.u); car.ay = sg * 6; car.roll = sg * 0.05;
     auto = false; autoBlend = 0; frozen = o.freeze ?? true; return s;
@@ -231,6 +303,19 @@ window.OVERCAST = {
   setWiper(p) { rain.setPhase(p); },
   freeze(f = true) { frozen = f; },
   auto(a = true) { auto = a; },
-  stats() { const i = renderer.info; return { fps: Math.round(fps), s: Math.round(car.s), kmh: Math.round(car.u * 3.6), gear: car.gear, rpm: Math.round(car.rpm), boost: +car.boost.toFixed(2), drops: rain.n, calls: i.render.calls, tris: i.render.triangles, tier: tier.name, auto, trees: W.stats.trees, overhangs: W.stats.overhangs, treeTris: W.stats.treeTris, terrainTris: W.stats.terrainTris }; },
+  stats() {
+    const { render } = renderer.info;
+    return {
+      camera: shoulderView() ? 'shoulder' : 'driver', fov: +camOut.fov.toFixed(2),
+      resolution: [canvas.width, canvas.height], samples: rtScene.samples, contacts,
+      exposure: +post.uniforms.uExposure.value.toFixed(3), time: +simTime.toFixed(3),
+      audio: audio.ctx?.state || 'off', sound: audio.status, muted: audio.muted, audioEvents: { ...audio.counts },
+      turbo: +car.turbo.toFixed(2), scrub: +car.scrub.toFixed(2), frontSplit: +car.frontSplit.toFixed(2),
+      s: Math.round(car.s), kmh: Math.round(car.u * 3.6), gear: car.gear, rpm: Math.round(car.rpm),
+      boost: +car.boost.toFixed(2), drops: rain.n, auto, fps: Math.round(fps),
+      calls: render.calls, tris: render.triangles, tier: tier.name,
+      trees: W.stats.trees, overhangs: W.stats.overhangs, treeTris: W.stats.treeTris, terrainTris: W.stats.terrainTris,
+    };
+  },
   car, T,
 };
