@@ -2,26 +2,92 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>OVERCAST — forest rally special stage</title>
-<meta name="description" content="A hyper-real wet forest rally stage in the browser: cockpit view, refracted windshield rain and wipers, planar wet-road reflections, drift and boost.">
-<meta name="theme-color" content="#11161a">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath d=%22M16 3 L26 26 H6 Z%22 fill=%22%232c4a33%22/%3E%3Ccircle cx=%2216%22 cy=%2228%22 r=%222%22 fill=%22%23d8551c%22/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Overcast Rally — Pine Ridge</title>
+<meta name="description" content="Race a rain-soaked forest stage from the cockpit. Master the bends, earn boost and beat your best time in Overcast Rally.">
+<meta name="theme-color" content="#0a1011">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ff5627' d='M8 3h24l-7 26H1z'/%3E%3Cpath fill='%23fff' d='M13 9h11l-4 14H9z'/%3E%3C/svg%3E">
+<link rel="preload" href="./assets/pine-ridge.webp" as="image">
 <link rel="stylesheet" href="./style.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
 </head>
-<body>
+<body data-screen="loading">
 <canvas id="c" aria-label="Cockpit view of a rally car on a wet forest stage"></canvas>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprites" aria-hidden="true">
+  <symbol id="flag" viewBox="0 0 24 24"><path d="M4 22 7 2M7 4c5-4 8 4 15 0l-1.7 11c-6.7 4-10-4-15 0"/><path fill="currentColor" stroke="none" d="M7 4q2-1.4 4-.85l-.85 5.45q-2-.55-4 .85Zm8 1 3.4.5-.85 5.5-3.4-.5ZM10.15 8.6l4 1.9-.85 5.5-4-1.9ZM17.55 11q2 .15 3.6-1.5L20.3 15q-1.6 1.3-3.6 1.5Z"/></symbol>
+  <symbol id="wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="1.5"/><path d="M3 10q9-4 18 0m-18 2q7 0 7 9m11-9q-7 0-7 9"/></symbol>
+  <symbol id="keys" viewBox="0 0 24 24"><rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2M5 12.4h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2m3.3 0h.2M8 15.6h8"/></symbol>
+  <symbol id="settings" viewBox="0 0 24 24"><path d="M9.9 2h4.2l.5 2.6 2.2 1.3 2.5-.8 2.1 3.6-2 1.8V13l2 2-2.1 3.7-2.5-.9-2.2 1.3-.5 2.9H9.9l-.5-2.9-2.2-1.3-2.5.9L2.6 15l2-2v-2.5l-2-1.8 2.1-3.6 2.5.8 2.2-1.3Z"/><circle cx="12" cy="12" r="3.4"/></symbol>
+  <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8m3-11q7 7 0 14"/></symbol>
+  <symbol id="silent" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3ZM16 9l6 6m0-6-6 6"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6"/></symbol>
+  <symbol id="shrink" viewBox="0 0 24 24"><path d="M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6"/></symbol>
+  <symbol id="weather" viewBox="0 0 24 24"><path d="M6 15a4.5 4.5 0 0 1-.3-9 6.5 6.5 0 0 1 12.2 1 4 4 0 0 1 .1 8M10 13l-2 5m7-5-3 8m6-4-1 3M5 18l-1 2"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M6 3 21 12 6 21z"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" stroke-linecap="butt" d="M8 4v16m8-16v16"/></symbol>
+  <symbol id="restart" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 1 7M4 3v7h7"/></symbol>
+  <symbol id="home" viewBox="0 0 24 24"><path d="M2 11 12 3l10 8m-17-2v12h5v-7h4v7h5V9"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M10 4 2 12l8 8m-8-8h20"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path stroke-width="3" d="m4 5 6 7-6 7m9-14 6 7-6 7"/></symbol>
+  <symbol id="turn" viewBox="0 0 24 24"><path stroke-width="3" d="M4 21V13Q4 7 10 7H21M16 2l5 5-5 5"/></symbol>
+  <symbol id="cup" viewBox="0 0 24 24"><path d="M6 3h12v5q0 7-6 7T6 8ZM6 5H2q0 7 5 7m11-7h4q0 7-5 7m-5 3v6m-5 0h10"/></symbol>
+</svg>
 
 <div id="title">
-  <div class="stage">
-    <h1>OVERCAST</h1>
-    <p class="sub">Forest stage <span>2.048 km</span> Wet</p>
+  <div class="weather"></div>
+  <div id="loading" role="status">
+    <img src="./assets/overcast.svg" alt="Overcast Rally">
+    <div class="load-meter"><i></i></div>
+    <div class="caption"><span id="load-step">Loading stage</span><span id="load-value">0%</span></div>
   </div>
-  <p class="hint key"><b>WASD</b> / <b>ZQSD</b> / <b>Arrows</b> to take the wheel<br><b>C</b> Camera &nbsp; <b>Space</b> Handbrake &nbsp; <b>Shift</b> Boost &nbsp; <b>Enter</b> Autopilot</p>
-  <p class="hint tap">Touch the pedals to take the wheel</p>
+  <div id="home-screen" hidden>
+    <div class="tools">
+      <button id="mute" title="Mute (M)" aria-label="Mute"><svg><use href="#sound"/></svg></button>
+      <button id="fullscreen" title="Full screen (F)" aria-label="Full screen"><svg><use href="#expand"/></svg></button>
+    </div>
+    <main>
+      <h1><img src="./assets/overcast.svg" alt="Overcast Rally"></h1>
+      <nav id="main-menu" aria-label="Main menu"></nav>
+    </main>
+    <div class="nav-hint caption"><kbd>↑</kbd><kbd>↓</kbd> Navigate <kbd>Enter</kbd> Select</div>
+    <aside class="venue">
+      <svg id="route" viewBox="-200 -50 620 560" aria-hidden="true"><path/><circle r="23"/></svg>
+      <div><div class="caption"><i class="stripes"></i>Stage 01</div>
+        <h2>Pine Ridge</h2>
+        <div class="conditions"><span>2.048 km</span><svg><use href="#weather"/></svg> Wet asphalt</div>
+        <div id="record" hidden></div>
+      </div>
+    </aside>
+    <footer>
+      <span>© 2026 Louis-Guillaume Carrier-Bédard</span>
+      <a href="https://github.com/lgcarrier/overcast-rally" rel="noopener noreferrer" target="_blank">
+        <svg viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="M12 .8a11.5 11.5 0 0 0-3.64 22.4c.58.1.78-.25.78-.56v-2.2c-3.2.7-3.87-1.36-3.87-1.36-.52-1.32-1.28-1.67-1.28-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.75 2.68 1.24 3.33.95.1-.74.4-1.24.73-1.53-2.55-.29-5.23-1.27-5.23-5.68 0-1.25.45-2.28 1.18-3.08-.12-.3-.51-1.46.12-3.04 0 0 .96-.31 3.16 1.17a10.9 10.9 0 0 1 5.75 0c2.2-1.48 3.16-1.17 3.16-1.17.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.42-2.7 5.38-5.26 5.66.42.36.78 1.06.78 2.13v3.23c0 .31.21.67.79.55A11.5 11.5 0 0 0 12 .8Z"/></svg>
+        GitHub <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>
+      </a>
+    </footer>
+  </div>
 </div>
-
+<section id="overlay" hidden>
+  <div class="panel">
+    <div id="eyebrow" class="caption"></div>
+    <h2 id="heading"></h2>
+    <div id="details"></div>
+    <nav id="actions" aria-labelledby="heading"></nav>
+  </div>
+</section>
+<div id="hud" hidden>
+  <div id="split-clock"><div class="caption" id="clock-label"></div><strong id="time"></strong><div id="target"></div></div>
+  <div id="progress"><div><i></i></div><span class="caption"></span></div>
+  <button id="pause-button" aria-label="Pause" title="Pause (Esc)"><svg><use href="#pause"/></svg><span>Esc</span></button>
+  <div id="pace" hidden><svg><use href="#turn"/></svg><span></span></div>
+  <div id="notice" role="status"></div>
+  <div id="speedo"><div id="pedal"></div><span id="gear"></span><strong id="speed"></strong> km/h
+    <div class="boost"><span>Boost</span><div><i></i></div></div>
+  </div>
+  <div class="drive-hint caption countdown-hint"><kbd>A D / ← →</kbd> Steer <kbd>S / ↓</kbd> Brake <kbd>C</kbd> Camera</div>
+  <div class="drive-hint caption race-hint"><kbd id="gas-key">W / ↑</kbd> Hold for gas <kbd id="brake-key">S / ↓</kbd> Brake <kbd>R</kbd> Recover <kbd>Space</kbd> Handbrake <kbd>Shift</kbd> Boost</div>
+  <div id="launch" hidden><div class="caption">Pine Ridge · Time trial</div><strong></strong><p id="gas-guide"></p><div>Release to coast · Automatic gears</div><div id="targets"></div></div>
+</div>
 <div id="touch" aria-hidden="true">
   <div id="steerpad"><div class="rail"></div><div class="knob"></div></div>
   <div class="pedals">
@@ -31,9 +97,17 @@
     <button data-t="gas" class="lg">GAS</button>
   </div>
 </div>
-
-<div id="fallback" hidden></div>
-<noscript><div id="fallback-ns">OVERCAST needs JavaScript and WebGL 2.</div></noscript>
-<script type="module" src="./src/main.js"></script>
+<div id="fallback" role="alert" hidden><p></p><button onclick="location.reload()">Reload game</button></div>
+<noscript><div id="fallback-ns">Overcast Rally needs JavaScript and WebGL 2.</div></noscript>
+<script type="module">
+  import('./src/main.js').catch(error => {
+    const fallback = document.querySelector('#fallback');
+    if (fallback.hidden) {
+      fallback.hidden = false;
+      fallback.querySelector('p').textContent = 'The stage couldn’t load. Check your connection and reload.';
+    }
+    console.error(error);
+  });
+</script>
 </body>
 </html>

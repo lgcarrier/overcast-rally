@@ -143,53 +143,16 @@ export function batchRigid(group) {
   return group;
 }
 
-// The co-driver pinches the two edges of the notebook. The fingers are
-// behind the paper and the thumb lies across the front of the page.
-export function noteGlove(M, iy) {
-  const g = new THREE.Group();
-  const ys = [0.029, 0.008, -0.012, -0.03], widths = [0.0114, 0.0116, 0.0109, 0.0095];
-  const angs = [52, 22, -28, -84, -118], rads = [0.034, 0.021, 0.016, 0.016, 0.015];
-  const palm = [0.033, -0.046 * iy, 0.082];
-  for (let k = 0; k < 4; k++) {
-    const y = ys[k] * iy;
-    const pts = angs.map((angle, i) => {
-      const t = i / (angs.length - 1);
-      const a = THREE.MathUtils.degToRad(angle + [3, -9, -4, 19][k] * t);
-      return [Math.cos(a) * rads[i] - y * y * 2.9, y * (1.07 - t * 0.1), Math.sin(a) * rads[i]];
-    });
-    mesh(sweep(pts, { seg: 16, rad: 12, roundEnd: true, roundStart: true, smooth: true,
-      r: t => widths[k] * (1.09 - 0.2 * t) * (1 + 0.1 * Math.cos(7 * Math.PI * t)) }), M.glove, g);
-  }
-  const mid = [0.028, -0.011 * iy, 0.052], knuckle = [0.028, 0, 0.026];
-  mesh(sweep([palm, mid, knuckle], { seg: 20, rad: 20, up: [0, 1, 0], roundStart: true,
-    roundEnd: true, smooth: true, capK: 0.42, r: (t, a) => [
-      0.032 + 0.01 * Math.sin(2.25 * t), 0.025 - 0.009 * t + 0.0017 * Math.sin(a * 3 + t * 17),
-    ] }), M.glove, g);
-  mesh(blob(0.021, 0.039, 0.024), M.glove, g, [0.015, -0.009 * iy, 0.044], [-iy * 0.39, 0, 0]);
-  const tp = [[0.035, 0.016 * iy, 0.045], [0.03, 0.03 * iy, 0.028],
-    [-0.005, 0.032 * iy, 0.017], [-0.034, 0.028 * iy, 0.0145]];
-  const seg = 20, rad = 16;
-  const thumb = sweep(tp, { seg, rad, up: [-1, 0, 1], roundStart: true, roundEnd: true, smooth: true,
-    r: t => 0.012 + 0.01 * (1 - t) ** 2 + 0.0013 * Math.cos(6 * Math.PI * t + 0.7) });
-  mesh(thumb, M.glove, g);
-  // Trace the actual curved surface so the seam stays flush past the bend.
-  const thread = Array.from({ length: seg + 1 }, (_, i) =>
-    new THREE.Vector3().fromBufferAttribute(thumb.attributes.position, (CAP + i) * (rad + 1)));
-  mesh(sweep(thread, { seg, rad: 6, r: 0.00085 }), M.stitch, g);
-  g.userData.wrist = new THREE.Vector3(...palm);
-  return batchRigid(g);
-}
-
-// The wheel glove is one continuous subdivision surface. All sections are
+// Both crew members wear the same continuous glove. All sections are
 // modelled in millimetres on a right-hand grip, then mirrored at the pivot.
-// +X points out from the wheel, +Y follows the rim, +Z faces the driver.
+// +X points out from the held object, +Y follows its edge, +Z faces the wearer.
 const wrist = new THREE.Vector3(0.019, -0.052, 0.080);
 const forearm = new THREE.Vector3(0, -0.78, 0.626).normalize();
 const range = n => Array.from({length: n}, (_, i) => i);
 
 // One Catmull-Clark pass at construction. Shared edges across the web,
 // fingertips and material boundaries give continuous positions and normals.
-function finishGlove(points, faces, seams, materials) {
+function finishGlove(points, faces, seams, materials, notes) {
   const group = new THREE.Group(), edges = new Map();
   const rest = points.slice(), n = points.length;
   const edgeID = (a,b) => Math.min(a,b) * n + Math.max(a,b);
@@ -220,6 +183,8 @@ function finishGlove(points, faces, seams, materials) {
     const crease = 0.0017*dorsal*Math.sin(285*p.z + 83*p.y + 1.1*Math.sin(194*p.y));
     p.x += crease;
     p.y += crease*THREE.MathUtils.smoothstep(p.y,0.012,0.036);
+    // Flatten the opposing pads against both faces of the notebook.
+    if (notes && p.x < -0.004) p.z = p.z > 0 ? Math.max(p.z,0.0063) : Math.min(p.z,-0.010);
     const d = _v.copy(p).sub(wrist).dot(forearm);
     if (d < -0.039 || d > 0.075) continue;
     _v.addScaledVector(forearm,-d);
@@ -238,8 +203,10 @@ function finishGlove(points, faces, seams, materials) {
   surface.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   // Project the silkscreen once in the flat of the knuckles. It must stay
   // on the same leather through both the thumb movement and the wrist bend.
-  surface.setAttribute('inkUV',new THREE.Float32BufferAttribute(points.flatMap(p =>
-    [(p.x+0.022)/0.08, 1-(p.z*0.68-p.y*0.73+0.007)/0.08]),2));
+  surface.setAttribute('inkUV',new THREE.Float32BufferAttribute(points.flatMap(p => notes
+    ? [0.5 + (p.z*0.82-p.x*0.64-0.019)/0.081,
+       0.54 + (p.y*0.94+p.x*0.24+p.z*0.24-0.015+Math.max(0,0.031-p.x)*2)/0.068]
+    : [(p.x+0.022)/0.08, 1-(p.z*0.68-p.y*0.73+0.007)/0.08]),2));
   surface.setIndex(indices.flat());
   let offset = 0;
   indices.forEach((idx,i) => {
@@ -264,7 +231,8 @@ function finishGlove(points, faces, seams, materials) {
 
 // Subdivide the two poses with identical topology, including the bindings.
 // Uncurl the fingers by lengthening their bend radius at constant arc length.
-function gripPose(M, open) {
+function gripPose(M, pose, side = 0) {
+  const open = pose === 'release', notes = pose === 'notes';
   const points = [], faces = [], seams = [];
   const point = (x,y,z) => points.push(new THREE.Vector3(x,y,z).multiplyScalar(0.001)) - 1;
   const bridge = (a,b,material) => a.forEach((p,j) => {
@@ -292,7 +260,8 @@ function gripPose(M, open) {
   for (let i=0;i<palm.length-1;i++) {
     bridge(palm[i],palm[i+1], j => {
       if (i>=2 && i<6 && j>=6 && j<12) return -1;
-      if (j>=(i<6 ? 6 : 9) && j<14) return 1;
+      const gripStart = i>=6 ? 9 : notes ? 7 : 6;
+      if (j>=gripStart && j<14) return 1;
       if (i >= 1 && i <= 3 && (j < 3 || j >= 17)) return i === 2 ? 2 : 5;
       return j<4 && i>=4 ? 5 : 0;
     });
@@ -304,32 +273,65 @@ function gripPose(M, open) {
     ...palm[6].slice(6,13).reverse(), palm[5][6],palm[4][6],palm[3][6],
   ];
   const thumb = [socket];
-  for (const [x,y,z,w,h,roll,skew] of [
+  // On the book the thumb crosses the margin, with its pad parallel to
+  // the top sheet (+6.3 mm). The rim grip curls farther under the wheel.
+  const sections = notes ? [
+    [5,6,42,31,19,0.18,-6], [0,13,39,24,17,0.4,-5],
+    [-4,19,34,19,16,0.66,-3], [-7,23,28,16,14,0.76,-2],
+    [-11,26,24,14,13,0.61,-1], [-16,28,22,14,13,0.34,-1],
+    [-22,29,18,13,12,0.18,0], [-27,28,16,12,11,0,0],
+    [-32,27,16,10,10,-0.08,0], [-35,26,17,6,6,-0.12,0],
+  ] : [
     [3,3,40,33,20,0.16,-6], [-7,9,38,24,18,0.36,-4],
     [-14,13,34,18,16,0.51,-2], [-19,15,29,15,14,0.74,-1],
     [-24,16,21,15,14,1.02,0], [-27,14,14,14,13,1.32,0],
     [-29,12,8,13,11,1.56,0], [-30,11,3,11,10,1.65,0], [-30,11,0,7,6,1.8,0],
-  ]) {
+  ];
+  for (const [x,y,z,w,h,roll,skew] of sections) {
+    const lift = side < 0 ? 12*THREE.MathUtils.smoothstep(-x,0,32) : 0;
+    const twist = notes ? 0.48*THREE.MathUtils.smoothstep(-x,0,21) : 0;
     const loop = range(20).map(j => {
-      const a = -(j+2)*Math.PI/10, u = Math.cos(a), v = Math.sin(a);
+      const a = -(j+2)*Math.PI/10+twist, u = Math.cos(a), v = Math.sin(a);
       // Swing the thumb pad back around the saddle to clear the rim.
       const theta = open ? 1.04 * THREE.MathUtils.smoothstep(thumb.length, 1, 7) : 0;
-      const dx = x - Math.sin(roll)*h*v, dz = z + Math.cos(roll)*h*v - 40;
-      return point(dx*Math.cos(theta)+dz*Math.sin(theta), y+w*u+skew*v+theta*4,
+      const rounded = notes && x === -27 ? 2.8*Math.cos((j-16)*Math.PI/6) : 0;
+      const dx = x - rounded - Math.sin(roll)*h*v, dz = z + Math.cos(roll)*h*v - 40;
+      return point(dx*Math.cos(theta)+dz*Math.sin(theta), y+w*u+skew*v+theta*4+lift,
         40+dz*Math.cos(theta)-dx*Math.sin(theta));
     });
-    bridge(thumb.at(-1),loop,j => j<13 || j>=19 ? 1 : 0);
+    bridge(thumb.at(-1),loop,j => j<13 || (notes ? x<=-31 : j>=19) ? 1 : 0);
     thumb.push(loop);
   }
   close(thumb.at(-1),1);
 
-  // Split the knuckle ring into four connected finger loops. Each phalanx
-  // follows the rim's curvature and each fingertip closes against its inside.
+  // Split the knuckles into four loops, sharing the web between digits.
   const base = palm[0], web = [base[5],point(31,22,5),point(32,1,5),point(31,-20,5),base[15]];
   for (let f=0; f<4; f++) {
     const j = 24-f*2, k = 6+f*2;
     let row = [base[j%20],base[(j-1)%20],base[(j-2)%20],web[f+1],base[k+2],base[k+1],base[k],web[f]];
     const tip = [2.17,2.40,2.21,1.90][f], width = [11.9,12,11.6,10.2][f];
+    if (notes) {
+      // Curl around the cover, then extend along its back (-10 mm).
+      // Each finger has its own reach and lateral splay. The last three
+      // rings roll from the flattened grip pad onto the fingertip.
+      const reach = [35,44,38,24][f], y = [33,11,-10,-30][f];
+      const bends = [[30,0,0.15,1],[27,-9,0.57,1],[20,-17,1.04,0.99],
+        [10,-21,1.39,0.98],[0,-22,1.57,1],[-reach*0.38,-21,1.64,0.92],
+        [-reach*0.73,f===3 ? -18 : -20,1.64,0.95],[-reach,f===3 ? -17.6 : -19,1.58,0.86],
+        [-reach-4,-19,1.53,0.72],[-reach-7,-19,1.48,0.44]];
+      for (const [x,z,a,r] of bends) {
+        const loop = range(8).map(i => {
+          const phase = (1-i)*Math.PI/4;
+          const dy = y*(1+0.002*(30-x)) + Math.sin(phase)*width*r;
+          const d = Math.cos(phase)*width*r;
+          return point(x + d*Math.cos(a)-dy*dy/350, dy, z-d*Math.sin(a));
+        });
+        bridge(row,loop,i => (i>=3 && i<=(f ? 6 : 4)) || x < -reach*0.85 ? 1 : 0);
+        row = loop;
+      }
+      close(row,1);
+      continue;
+    }
     for (const [a,rad,r] of [[-0.04,31,1],[-0.47,32,1],[-1.02,32,0.96],
       [-1.56,32,0.96],[-tip+0.31,30,0.93],[-tip,28,0.84],[-tip-0.15,27,0.55]]) {
       const loop = range(8).map(i => {
@@ -372,17 +374,36 @@ function gripPose(M, open) {
   close(cuff.at(-1),2);
   const thenar = [...palm.slice(6),...cuff.slice(1,-4)].map(row=>row[9]).reverse();
   seams.push([[...palm.slice(5),...cuff.slice(1,6)].map(row=>row[4]),0.00054],
-    [[...thenar,...thumb.slice(1).map(row=>row[13])],0.0007],
+    [[...thenar,...thumb.slice(1,notes ? -2 : undefined).map(row=>row[13])],0.0007],
     [[...palm,...cuff.slice(1,7)].map(row=>row[17]),0.00061],
     [palm[3].slice(16).concat(palm[3].slice(0,5)),0.00066],
     [cuff[6].concat(cuff[6][0]),0.00057]);
-  return finishGlove(points,faces,seams,[M.driverLeather,M.driverGrip,M.glovePad,M.stitch,M.suitRed,M.driverStretch]);
+  if (notes) seams.push([thumb.at(-3).slice(13),0.0006]);
+  return finishGlove(points,faces,seams,[M.driverLeather,M.driverGrip,M.glovePad,M.stitch,M.suitRed,M.driverStretch],notes);
+}
+
+// The notebook grip is rigid relative to the page. Aim the gauntlet at
+// its elbow only once, then keep the entire assembly on the book pivot.
+export function noteGlove(M, side, elbow) {
+  const glove = gripPose(M, 'notes', side);
+  glove.scale.x = side;
+  const direction = elbow.clone().multiply(glove.scale).sub(wrist).normalize();
+  wristFlex(glove).aim(direction);
+  // Lay the fabric grain over the finished wrist bend. Both faces of
+  // the grip are seen from the driver's left, including the thumb pad.
+  const {position,uv} = glove.children[0].geometry.attributes;
+  for (let i=0; i<position.count; i++) {
+    const x = position.getX(i)*side, y = position.getY(i), z = position.getZ(i);
+    uv.setXY(i,(z*0.72+x*0.79)*7,(y+z*0.25-x*0.17)*7);
+  }
+  glove.userData.wrist = wrist.clone().multiply(glove.scale);
+  return glove;
 }
 
 export function driverGlove(M, articulated = false) {
-  const grip = gripPose(M, false);
+  const grip = gripPose(M, 'rim');
   if (articulated) {
-    const free = gripPose(M, true);
+    const free = gripPose(M, 'release');
     const poses = [];
     free.traverse(m => { if (m.isMesh) poses.push(m.geometry.attributes); });
     grip.traverse(m => {
@@ -499,6 +520,7 @@ function jitterText(g, txt, x, y, size, rot = 0) {
   return cx;
 }
 function scrawl(g, pts, w) { g.lineWidth = w; g.beginPath(); pts.forEach(([x, y], i) => { const jx = x + (Math.random() - 0.5) * 1.5, jy = y + (Math.random() - 0.5) * 1.5; i ? g.lineTo(jx, jy) : g.moveTo(jx, jy); }); g.stroke(); }
+export const noteRings = range(15).map(i => (i-7)*0.014);
 export function paceNoteTexture() {
   const c = document.createElement('canvas'); c.width = 768; c.height = 576; const g = c.getContext('2d');
   // warm off-white paper with fibres and a little damp cockling
@@ -509,15 +531,26 @@ export function paceNoteTexture() {
   for (let y = 120; y < 576; y += 56) { g.beginPath(); g.moveTo(0, y); g.lineTo(768, y); g.stroke(); }
   g.strokeStyle = 'rgba(200,60,60,0.45)'; g.beginPath(); g.moveTo(92, 60); g.lineTo(92, 576); g.stroke();
   // spiral punch holes
-  for (let x = 30; x < 768; x += 34) { g.fillStyle = '#4a4640'; g.beginPath(); g.ellipse(x, 26, 7, 9, 0, 0, 7); g.fill(); }
+  for (const x of noteRings) {
+    g.fillStyle = '#4a4640'; g.beginPath();
+    g.ellipse(384+x*768/0.206, 26, 7, 9, 0, 0, 7); g.fill();
+  }
   g.fillStyle = '#1b2a6b'; g.strokeStyle = '#1b2a6b'; g.textBaseline = 'alphabetic';
   g.font = 'bold 30px "Comic Sans MS", "Segoe Print", "Bradley Hand", cursive';
-  jitterText(g, 'SS4  "KAPOWSIN"', 110, 92, 30);
+  jitterText(g, 'SS1  "PINE RIDGE"', 110, 92, 30);
   g.font = 'bold 44px "Comic Sans MS", "Segoe Print", "Bradley Hand", cursive';
   const lines = [['12', 'R4 / 60 / L3 CREST'], ['', '!! DONT CUT  > 100'], ['', 'L5+ TIGHTENS R2'], ['', 'OVER BRIDGE  KR'], ['', '150  R6 LONG / JUMP'], ['', 'MUD ON EXIT  CAUTION']];
   lines.forEach(([n, t], i) => {
     const y = 160 + i * 56; if (n) { g.fillStyle = '#9b1c1c'; jitterText(g, n, 22, y, 44); }
-    g.fillStyle = i === 1 || i === 5 ? '#9b1c1c' : '#1b2a6b'; jitterText(g, t, 110, y, 44, -0.01);
+    // Leave a wider margin beside the heel of the left hand. Fit even
+    // the longest warning when the browser substitutes a wider font.
+    const start = i === 5 ? 178 : 130;
+    g.save();
+    g.translate(start,y);
+    g.scale(Math.min(1,(757-start)/(g.measureText(t).width*1.04)),1);
+    g.fillStyle = i === 1 || i === 5 ? '#9b1c1c' : '#1b2a6b';
+    jitterText(g,t,0,0,44,-0.01);
+    g.restore();
   });
   // hand-drawn corner symbols in the margin
   g.strokeStyle = '#1b2a6b'; g.lineCap = 'round';
@@ -528,15 +561,29 @@ export function paceNoteTexture() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
 export function helmetTexture() {
-  const c = document.createElement('canvas'); c.width = 1024; c.height = 512; const g = c.getContext('2d');
+  const c = document.createElement('canvas'); c.width = 2048; c.height = 1024; const g = c.getContext('2d');
+  g.scale(2,2);
   g.fillStyle = '#eceef0'; g.fillRect(0, 0, 1024, 512);
-  // red side band + black pinstripes (u wraps around, v from top)
-  g.fillStyle = '#b4161b'; g.fillRect(0, 250, 1024, 70);
-  g.fillStyle = '#111'; g.fillRect(0, 238, 1024, 7); g.fillRect(0, 326, 1024, 5);
-  g.fillStyle = '#1d3f8f'; g.beginPath(); g.moveTo(0, 120); g.bezierCurveTo(300, 60, 700, 200, 1024, 110); g.lineTo(1024, 150); g.bezierCurveTo(700, 240, 300, 100, 0, 160); g.fill();
-  g.fillStyle = '#111'; g.font = 'bold 54px Arial, sans-serif'; g.textAlign = 'center';
-  g.fillText('OVERCAST', 512, 300); g.fillText('OVERCAST', 0, 300); g.fillText('OVERCAST', 1024, 300);
-  g.font = 'bold 40px Arial, sans-serif'; g.fillStyle = '#fff'; g.fillText('7', 256, 302); g.fillText('7', 768, 302);
+  g.fillStyle = '#b4161b'; g.fillRect(0, 257, 1024, 54);
+  g.fillStyle = '#15191d'; g.fillRect(0, 247, 1024, 5); g.fillRect(0, 316, 1024, 4);
+  // Match the two halves at the rear UV seam. The shell wraps clockwise
+  // from the nape, so lettering reads right to left on the unwrapped map.
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const x of [0,1024]) {
+    g.save();
+    g.translate(x,0); g.scale(x ? -1 : 1,1);
+    g.beginPath(); g.moveTo(0,102); g.bezierCurveTo(230,102,325,161,512,161);
+    g.lineTo(512,194); g.bezierCurveTo(325,194,230,146,0,146); g.closePath();
+    g.fillStyle = '#1d3f8f'; g.fill();
+    g.restore();
+    g.save();
+    g.translate(x,284); g.scale(-1,1);
+    g.fillStyle = '#fff'; g.font = 'italic 900 38px Arial, sans-serif';
+    g.fillText('7',0,2);
+    g.font = 'italic 900 26px Arial, sans-serif';
+    g.fillText('OVERCAST',x ? 136 : -136,1,135);
+    g.restore();
+  }
   g.fillStyle = 'rgba(0,0,0,0.06)'; for (let i = 0; i < 4000; i++) g.fillRect(Math.random() * 1024, Math.random() * 512, 1, 1);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }

@@ -3,9 +3,10 @@
 // machined sequential shifter + hydraulic handbrake, a co-driver reading spiral pace notes, a single rally wiper.
 import { dashboard, instruments, drawGauges, wheelRim } from './instruments.js';
 import * as THREE from 'three';
-import { Driver, helmet } from './driver.js';
+import { Codriver } from './codriver.js';
+import { Driver, webbing } from './driver.js';
 import { U, interiorMaterial as IM, paintMaterial, glassMaterial, sideGlassMaterial, GLASS } from './shaders.js';
-import { sweep, roundedBox, lathe, blob, mesh, noteGlove, driverGlove, gloveInk, wristFlex, racingSleeve, batchRigid, paceNoteTexture, helmetTexture } from './cockpit_geo.js';
+import { sweep, roundedBox, lathe, blob, mesh, driverGlove, gloveInk, wristFlex, racingSleeve, batchRigid, paceNoteTexture, helmetTexture } from './cockpit_geo.js';
 
 const {smoothstep} = THREE.MathUtils;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -104,13 +105,6 @@ class Arc extends THREE.Curve {
   constructor(R, a0, a1, z = 0) { super(); this.R = R; this.a0 = a0; this.a1 = a1; this.z = z; }
   getPoint(t, o = new THREE.Vector3()) { const a = this.a0 + (this.a1 - this.a0) * t; return o.set(Math.cos(a) * this.R, Math.sin(a) * this.R, this.z); }
 }
-function helix(S, E, r, turns, n = 480) {
-  const s = new THREE.Vector3(...S), e = new THREE.Vector3(...E), d = e.clone().sub(s), L = d.length(); d.normalize();
-  const u = new THREE.Vector3(0, 1, 0).cross(d).normalize(), w = d.clone().cross(u);
-  const pts = []; for (let i = 0; i <= n; i++) { const t = i / n, a = t * turns * Math.PI * 2, sag = Math.sin(Math.PI * t) * 0.06;
-    pts.push(s.clone().addScaledVector(d, L * t).addScaledVector(u, Math.cos(a) * r).addScaledVector(w, Math.sin(a) * r).add(new THREE.Vector3(0, -sag, 0))); }
-  return pts;
-}
 
 export class Cockpit {
   constructor(tex) {
@@ -121,7 +115,7 @@ export class Cockpit {
     const M = this.M = {
       dash: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x55575a, rough: 0.94, rep: [6, 3], ns: 0.95, sheen: 1.3, mapAmt: 0.54 }),
       suede: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x222225, rough: 0.97, rep: [1, 1], ns: 1.5, sheen: 0.8 }),
-      glove: IM({ map: tex.alcA, nmap: tex.alcN, color: 0x979f9b, rough: 0.91, rep: [1.04, 0.81], ns: 0.8, sheen: 0.44, mapAmt: 0.35 }),
+      webbing: webbing(),
       driverLeather: IM({ ink, map: tex.alcA, nmap: tex.alcN, color: 0xb2b1a9, rough: 0.85, ns: 1.22, sheen: 0.53, mapAmt: 0.49 }),
       driverGrip: IM({ map: tex.nomA, nmap: tex.nomN, color: 0x424344, rough: 0.76, ns: 0.54, sheen: 0.25, mapAmt: 0.24 }),
       driverStretch: IM({ ink, map: tex.nomA, nmap: tex.alcN, color: 0x8c908e, rough: 0.94, ns: 1.12, sheen: 0.48, mapAmt: 0.35 }),
@@ -178,8 +172,6 @@ export class Cockpit {
     }
 
     dashboard(I, M, tex, gridGeometry);
-    // coiled intercom cable from the dash to the co-driver's helmet jack
-    this.intercom = new THREE.Mesh(sweep(helix([0.323, 0.675, -0.45], [0.31, 0.93, -0.12], 0.008, 42), { seg: 700, rad: 5, r: 0.0019, vRep: 30 }), M.rubber); I.add(this.intercom);
 
     // ---------- roll cage: satin charcoal tube, SFI foam padding, gussets ----------
     const frame = new THREE.Group();
@@ -412,58 +404,13 @@ export class Cockpit {
     I.add(batchRigid(legs));
 
     this.driver = new Driver(M); I.add(this.driver.group);
+    this.codriver = new Codriver(M); I.add(this.codriver);
 
-    // ---------- co-driver, leaning into the pace notes ----------
-    this.codriver = new THREE.Group(); I.add(this.codriver);
-    const C = this.codriver;
     // bucket seat shell
     this.seats = new THREE.Group(); I.add(this.seats);
     for (const sx of [-1, 1]) {
       mesh(roundedBox(0.52, 0.8, 0.09, 0.04), IM({ map: tex.alcA, nmap: tex.alcN, color: 0x232326, rough: 0.95, rep: [3, 4], sheen: 0.8 }), this.seats, [sx * 0.36, 0.8, 0.66], [0.18, 0, 0]);
       for (const bx of [-1, 1]) mesh(roundedBox(0.07, 0.62, 0.2, 0.03), M.dark, this.seats, [sx * 0.36 + bx * 0.25, 0.75, 0.56], [0.18, 0, 0]);
-    }
-    // torso + shoulders in Nomex
-    C.add(new THREE.Mesh(sweep([[0.36, 0.46, 0.44], [0.365, 0.7, 0.24], [0.37, 0.88, 0.05]], { seg: 18, rad: 24, up: [1, 0, 0], r: (t, a) => { const w = 0.165 + 0.02 * Math.sin(Math.PI * t), d = 0.105 + 0.012 * t; const f = 1 + 0.025 * Math.sin(a * 4 + t * 7); return [w * f, d * f]; }, roundEnd: true, capK: 0.6 }), M.suitCo));
-    const shL = [0.215, 0.885, 0.06], shR = [0.53, 0.885, 0.06];
-    for (const s of [shL, shR]) mesh(blob(0.068, 0.062, 0.07, 20, 14), M.suitCo, C, s);
-    // HANS collar + prongs
-    C.add(new THREE.Mesh(sweep([[0.275, 0.94, -0.03], [0.29, 0.975, 0.08], [0.37, 0.995, 0.13], [0.45, 0.975, 0.08], [0.465, 0.94, -0.03]], { seg: 30, rad: 12, up: [0, 1, 0], r: [0.028, 0.011], roundEnd: true, roundStart: true }), M.carbonF));
-    for (const px of [0.28, 0.46]) C.add(new THREE.Mesh(sweep([[px, 0.945, -0.03], [px + (px < 0.36 ? 0.01 : -0.01), 0.9, -0.075], [px + (px < 0.36 ? 0.02 : -0.02), 0.82, -0.085]], { seg: 10, rad: 10, up: [0, 0, 1], r: [0.009, 0.026], roundEnd: true }), M.carbonF));
-    // 6-point harness: shoulder straps over the HANS, lap belts, cam-lock buckle
-    for (const sx of [0.3, 0.44]) {
-      C.add(new THREE.Mesh(sweep([[sx, 1.1, 0.42], [sx, 1.0, 0.13], [sx, 0.955, 0.0], [sx + (sx < 0.36 ? 0.012 : -0.012), 0.86, -0.075], [sx + (sx < 0.36 ? 0.04 : -0.04), 0.66, -0.03]], { seg: 30, rad: 8, up: [0, 0, -1], r: [0.0035, 0.037] }), M.strap));
-    }
-    for (const sx of [0.2, 0.52]) C.add(new THREE.Mesh(sweep([[sx, 0.48, 0.25], [sx + (sx < 0.36 ? 0.06 : -0.06), 0.57, 0.08], [0.36 + (sx < 0.36 ? -0.03 : 0.03), 0.62, 0.0]], { seg: 14, rad: 8, up: [0, 0, -1], r: [0.0035, 0.037] }), M.strapB));
-    mesh(lathe([[0.0, 0], [0.04, 0.0], [0.042, 0.006], [0.038, 0.014], [0.0, 0.015]], 32), M.alu, C, [0.36, 0.635, -0.005], [-Math.PI / 2 + 0.4, 0, 0]);
-    // helmet: glossy livery shell, sun peak, visor strip, ear cups, boom mic
-    this.helmet = helmet(M, M.helmet);
-    this.helmet.position.set(0.365, 1.058, -0.025);
-    this.helmet.rotation.set(-0.36, 0.165, 0.04, 'YXZ'); C.add(this.helmet);
-    this.helmet.add(new THREE.Mesh(sweep([[-0.135, -0.05, -0.02], [-0.12, -0.1, -0.1], [-0.06, -0.12, -0.15], [-0.02, -0.11, -0.16]], { seg: 20, rad: 8, r: 0.0032 }), M.anod));
-    mesh(blob(0.012, 0.011, 0.014, 12, 10), M.rubber, this.helmet, [-0.015, -0.11, -0.165]);
-    // spiral-bound pace notes held at a natural reading angle
-    const NB = new THREE.Group(); NB.position.set(0.335, 0.84, -0.37); NB.rotation.set(-0.72, 0.1, 0.06, 'YXZ'); C.add(NB);
-    mesh(roundedBox(0.214, 0.154, 0.012, 0.003), M.pageEdge, NB, [0, 0, 0]);
-    mesh(roundedBox(0.222, 0.16, 0.004, 0.002), M.cover, NB, [0, -0.001, -0.008]);
-    mesh(new THREE.PlaneGeometry(0.206, 0.146), M.paper, NB, [0, -0.002, 0.0063]);
-    const ringG = new THREE.TorusGeometry(0.0065, 0.0011, 6, 16, Math.PI * 1.6); ringG.rotateY(Math.PI / 2);
-    for (let i = 0; i < 15; i++) mesh(ringG, M.alu, NB, [-0.098 + i * 0.014, 0.077, 0.0], [0.6, 0, 0]);
-    const lh = noteGlove(M, -1);
-    lh.position.set(-0.105, -0.015, 0); lh.rotation.z = Math.PI; NB.add(lh);
-    const rh = noteGlove(M, 1);
-    rh.position.set(0.105, -0.025, 0); NB.add(rh);
-    C.updateMatrixWorld(true);
-    const coF = sleeveGeometry(0.032, 0.048, 1, 2.1), coU = sleeveGeometry(0.05, 0.056, 0.3, 0.9);
-    [[lh, shL, [0.2, 0.7, -0.14]], [rh, shR, [0.53, 0.7, -0.16]]].forEach(([h, sh, el]) => {
-      const w = h.localToWorld(h.userData.wrist.clone()); C.worldToLocal(w);
-      const e = new THREE.Vector3(...el), s = new THREE.Vector3(...sh);
-      const f = new THREE.Mesh(coF, M.suitCo); between(f, w, e); C.add(f);
-      const u = new THREE.Mesh(coU, M.suitCo); between(u, e, s); C.add(u);
-      mesh(blob(0.051, 0.051, 0.051, 18, 12), M.suitCo, C, el);
-    });
-    for (const lx of [0.27, 0.45]) {
-      C.add(new THREE.Mesh(sweep([[lx, 0.45, 0.4], [lx + 0.005, 0.53, 0.12], [lx + 0.01, 0.57, -0.12]], { seg: 14, rad: 16, r: 0.075, roundEnd: true }), M.suitCo));
-      C.add(new THREE.Mesh(sweep([[lx + 0.01, 0.57, -0.12], [lx + 0.015, 0.42, -0.38], [lx + 0.02, 0.28, -0.6]], { seg: 14, rad: 16, r: 0.055 }), M.suitCo));
     }
 
     // ---------- exterior: rally hood with scoop, cowl, a single rally wiper ----------
@@ -487,11 +434,11 @@ export class Cockpit {
 
   setShoulderView(shoulder) {
     this.driver.group.visible = shoulder;
-    this.codriver.visible = this.seats.visible = this.intercom.visible = !shoulder;
+    this.codriver.visible = this.seats.visible = !shoulder;
     this.mirror.visible = this.stem.visible = !shoulder;
   }
 
-  update(dt, car, rain, time, shift) {
+  update(dt, car, rain, time, shift, camera) {
     const kick = (car.bumpV || 0) * 0.15 + (car.wallHit || 0) * Math.sin(time * 60) * 0.12;
     // Visual steering ratio only. Ease the last part of the wheel travel
     // into the driver's comfortable reach while keeping the cluster visible.
@@ -564,9 +511,7 @@ export class Cockpit {
       const c = flash ? [0.2, 0.5, 4] : i < 4 ? [0.2, 3.2, 0.4] : i < 7 ? [3.2, 2.2, 0.2] : [4, 0.25, 0.15];
       m.material.uniforms.uEmissive.value.setRGB(...(on || flash ? c : [0, 0, 0]));
     });
-    this.codriver.position.y = (car.bump || 0) * 0.8 + Math.sin(time * 1.3) * 0.003;
-    this.codriver.position.x = -(car.ay || 0) * 0.004;
-    this.helmet.rotation.z = 0.04 + (car.ay || 0) * 0.012;
+    this.codriver.update(this.driver, time, camera, U.uWorldToCar.value);
     this.blade.setAngle(rain.bladeAngle);
     this.glassMat.uniforms.uBlade.value = rain.bladeAngle - GLASS.PARK;
     this.glassMat.uniforms.uCycle.value = rain.cycle;

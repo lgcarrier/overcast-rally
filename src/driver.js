@@ -72,7 +72,7 @@ const contour = new THREE.CatmullRomCurve3([
   [114,82,88],[130,47,51],[136,1,1],
 ].map(([y,w,f]) => new THREE.Vector3(y,w,f)));
 const back = [102,110,126,139,146,147,138,117,91,54,1];
-function shellPoint(a, t, lift = 0) {
+function driverShell(a, t, lift = 0) {
   const { x: y, y: w, z: f } = contour.getPoint(t);
   const i = Math.min(9, Math.floor(t * 10));
   const rear = lerp(back[i], back[i+1], t*10-i);
@@ -89,9 +89,10 @@ function shellPoint(a, t, lift = 0) {
   ).multiplyScalar(0.001);
 }
 
-function curvedPanel(cols, rows, shape) {
+function curvedPanel(cols, rows, shape, closeTop = false) {
   const pos = [], uv = [], index = [];
-  for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) {
+  const last = closeTop ? rows-1 : rows;
+  for (let j = 0; j <= last; j++) for (let i = 0; i <= cols; i++) {
     const u = i/cols, v = j/rows;
     const point = shape(u,v);
     pos.push(point.x, point.y, point.z); uv.push(u,v);
@@ -100,6 +101,13 @@ function curvedPanel(cols, rows, shape) {
       index.push(b-1,d-1,b,b,d-1,d);
     }
   }
+  // A closed dome ends in a triangle fan, not a ring of coincident vertices.
+  if (closeTop) {
+    const top = pos.length/3;
+    shape(0.5,1).toArray(pos,pos.length);
+    uv.push(0.5,1);
+    for (let i = top-cols-1; i < top-1; i++) index.push(i,top,i+1);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2));
@@ -107,13 +115,20 @@ function curvedPanel(cols, rows, shape) {
   return g;
 }
 
-const tetherPost = new THREE.Vector3(0.138,-0.056,0.021);
+// Both helmets use the same hardware. Mounting points and the visor cut
+// follow the particular shell, in helmet-local coordinates.
+const driverProfile = {
+  shellPoint: driverShell, pivot: [0.131,-0.002,0.026], post: [0.138,-0.056,0.021],
+  lining: -0.112, intake: 0.619, vent: 0.98,
+  // Lower seal, upper seal and brow thickness from the centre to the hinge.
+  eye: [0.293,0.585,0.074], temple: [0.399,0.497,0.032],
+};
 
-function visorHardware(h, M, side) {
+function visorHardware(h, M, side, {shellPoint, pivot, post, intake, vent}) {
   // Axial profiles around the visor pivot. The detent ring and fastener
   // sit on the same axis, normal to the shell at the mounting point.
   const hub = new THREE.Group();
-  hub.position.set(side*0.131,-0.002,0.026);
+  hub.position.set(side*pivot[0],pivot[1],pivot[2]);
   hub.rotation.z = -side*Math.PI/2;
   h.add(hub);
   const turn = (profile, mat) => mesh(lathe(profile.map(([r,y]) => [r/1000,y/1000]),40),mat,hub);
@@ -130,7 +145,7 @@ function visorHardware(h, M, side) {
   mesh(roundedBox(0.002,0.001,0.009,0.0005,1), M.anodRed,hub,[0,0.013,0.015]);
   const bolt = (x,y,z,r,d,mat,n=28) => mesh(new THREE.CylinderGeometry(r,r,d,n),mat,h,[side*x,y,z],[0,0,Math.PI/2]);
   // Tether snap captured under a mushroom stud.
-  const { x,y,z } = tetherPost;
+  const [x,y,z] = post;
   bolt(x-0.013,y,z,0.016,0.014,M.rubber);
   bolt(x-0.006,y,z,0.013,0.005,M.anod);
   mesh(roundedBox(0.006,0.021,0.042,0.003,2), M.cage,h,[side*(x-0.003),y-0.002,z+0.013],[0.22,0,0]);
@@ -139,7 +154,7 @@ function visorHardware(h, M, side) {
   bolt(x+0.0033,y,z,0.0048,0.001,M.anod,6);
   bolt(x+0.0039,y,z,0.003,0.001,M.rubber,6);
   // Small upper intake with two parallel slots above the brow.
-  const inlet = (u,v) => shellPoint(side*(0.83+0.52*u),0.619+0.061*v-0.034*u,
+  const inlet = (u,v) => shellPoint(side*(0.83+0.52*u),intake+0.061*v-0.034*u,
     0.3 + 6.5*Math.sin(Math.PI*v)**0.5 * Math.sin(Math.PI*u)**0.4);
   mesh(curvedPanel(16,10,inlet),M.anod,h);
   for (const v of [0.36,0.64]) {
@@ -147,22 +162,24 @@ function visorHardware(h, M, side) {
     mesh(sweep(path,{r:0.0018,rad:6,seg:16,roundEnd:true,roundStart:true}),M.rubber,h);
   }
   for (let k=0;k<3;k++) {
-    const a = side*(0.98+0.087*k);
+    const a = side*(vent+0.087*k);
     mesh(blob(0.0035,0.0115,0.002,12,8),M.rubber,h,shellPoint(a,0.204,0.6).toArray(),[0,-a,side*0.28,'YXZ']);
   }
 }
 
-export function helmet(M, material) {
+export function helmet(M, material, profile = driverProfile) {
+  const {shellPoint,eye,temple,post} = profile;
   const h = new THREE.Group();
+  h.userData.snap = new THREE.Vector3(post[0]-0.002,post[1]-0.005,post[2]+0.026);
   const shell = material ?? interiorMaterial({color:0xffffff, direct:true, map:racingStripe(), rough:0.23, ao:0.67, lacquer:true});
-  mesh(curvedPanel(104,56,(u,v) => shellPoint((u*2-1)*Math.PI,v)), shell, h);
+  mesh(curvedPanel(104,56,(u,v) => shellPoint((u*2-1)*Math.PI,v),profile.closeTop), shell, h);
   const bead = (fn,r,mat) => mesh(sweep(Array.from({length:49}, (_,i) => fn(i/48)), {seg:96,rad:8,r}), mat, h);
   bead(u => shellPoint((u*2-1)*Math.PI,0,1),0.0042,M.rubber);
   bead(u => shellPoint((u*2-1)*Math.PI,0.033,1),0.0013,M.dark);
   // The padded undercut stays closed against the balaclava as the head lifts.
   mesh(curvedPanel(80,6,(u,v) => {
     const a = (u*2-1)*Math.PI;
-    const lining = new THREE.Vector3(0.068*Math.sin(a),-0.112,0.012-0.068*Math.cos(a));
+    const lining = new THREE.Vector3(0.068*Math.sin(a),profile.lining,0.012-0.068*Math.cos(a));
     const p = shellPoint(a,0).lerp(lining,v);
     p.y -= 0.006*Math.sin(v*Math.PI);
     return p;
@@ -170,7 +187,8 @@ export function helmet(M, material) {
   const visor = (u,v) => {
     const a = (u*2-1)*1.86;
     const fade = smoothstep(Math.abs(a),1.22,1.84);
-    return shellPoint(a, lerp(0.293+0.106*fade, 0.585-0.088*fade,v), 6.6+Math.sin(v*Math.PI)*2.5);
+    const height = lerp(lerp(eye[0],temple[0],fade),lerp(eye[1],temple[1],fade),v);
+    return shellPoint(a,height,6.6+Math.sin(v*Math.PI)*2.5);
   };
   mesh(curvedPanel(72,16,visor), interiorMaterial({color:0x0e171a,rough:0.075,metal:0.22,lacquer:true}),h);
   bead(u => visor(u,0),0.0026,M.rubber);
@@ -180,10 +198,11 @@ export function helmet(M, material) {
     const a = (u*2-1)*1.86;
     const fade = smoothstep(Math.abs(a),1.22,1.84);
     const lip = 4.6*Math.sin(Math.PI*v)*Math.max(0,Math.cos(a));
-    return shellPoint(a,0.585-0.088*fade+v*(0.074-0.042*fade),(1-v)*6.8+lip);
+    const height = lerp(eye[1],temple[1],fade)+v*lerp(eye[2],temple[2],fade);
+    return shellPoint(a,height,(1-v)*6.8+lip);
   }),M.rubber,h);
   for (const side of [-1,1]) {
-    visorHardware(h,M,side);
+    visorHardware(h,M,side,profile);
     // A short tear-off post sits through the shield above each rolled seal.
     const u = 0.5+side*0.345;
     const point = visor(u,0.24);
@@ -198,7 +217,7 @@ export function helmet(M, material) {
 
 // Webbing wraps around the yoke. The fine transverse picks and darker warp
 // ribs use a repeatable texture, while the bound edges carry actual relief.
-function webbing() {
+export function webbing() {
   const map = print(256,256,g => {
     g.fillStyle = '#a51e23'; g.fillRect(0,0,256,256);
     for (let i=0;i<256;i+=4) {
@@ -218,7 +237,7 @@ function webbing() {
   return interiorMaterial({color:0xffffff, map, direct:true, rep:[1,11], rough:0.73, sheen:0.67});
 }
 
-function shoulderPad(body,M,x,side,belt) {
+function shoulderPad(body,M,x,side) {
   const tube = (points,options,material) => mesh(sweep(points,options),material,body);
   const arc = [[x,0.76,0.535],[x,0.92,0.491],[x,0.964,0.418],[x+side*0.012,0.922,0.345]];
   const seg = 52, rad = 64;
@@ -258,7 +277,7 @@ function shoulderPad(body,M,x,side,belt) {
     const height = 0.008 - 0.0017*(2*u-1)**2;
     return curve.getPointAt(v).addScaledVector(cross,0.056*(0.5-u)).addScaledVector(out,height);
   };
-  mesh(curvedPanel(12,56,band),belt,body);
+  mesh(curvedPanel(12,56,band),M.webbing,body);
   for (const u of [0,1]) {
     const edge = Array.from({length:57},(_,i)=>band(u,i/56));
     tube(edge,{r:0.0011,seg:56,rad:6},M.suitRed);
@@ -268,9 +287,28 @@ function shoulderPad(body,M,x,side,belt) {
 
 const joints = [new THREE.Vector3(-0.54,0.952,0.419), new THREE.Vector3(-0.174,0.952,0.419)];
 const anchor = new THREE.Vector3(-0.259,1.071,0.518);
-const snap = new THREE.Vector3(tetherPost.x-0.002,tetherPost.y-0.005,tetherPost.z+0.026);
 const width = new THREE.Vector3(), out = new THREE.Vector3(), axis = new THREE.Vector3();
 const tetherFrame = new THREE.Matrix4();
+
+export function helmetTether(M,parent) {
+  return mesh(sweep([[0,0,0],[0.005,0.35,-0.006],[0.004,0.77,-0.0055],[0,1,0]],
+      {up:[1,0,0],r:[0.0017,0.009],seg:14,rad:12,vRep:0.5}),M.strapB,parent);
+}
+
+// The snap follows the helmet, while the other end stays on the yoke.
+// The driver's yoke has its own pivot relative to the moving seat.
+export function fitTether(tether, head, side, mount, yokeMatrix) {
+  const {snap} = head.userData;
+  tether.position.set(side*snap.x,snap.y,snap.z).applyMatrix4(head.matrix);
+  axis.copy(mount);
+  if (yokeMatrix) axis.applyMatrix4(yokeMatrix);
+  axis.sub(tether.position);
+  tether.scale.y = axis.length();
+  axis.normalize();
+  out.set(1,0,0).transformDirection(head.matrix).projectOnPlane(axis).normalize();
+  width.crossVectors(out,axis);
+  tether.quaternion.setFromRotationMatrix(tetherFrame.makeBasis(out,axis,width));
+}
 
 export class Driver {
   constructor(M) {
@@ -295,16 +333,15 @@ export class Driver {
     mesh(roundedBox(0.016,0.024,0.028,0.004,2),M.strapB,body,anchor.toArray(),[0.2,0,-0.2]);
     mesh(new THREE.CylinderGeometry(0.0045,0.0045,0.001,12),M.cage,body,
       [anchor.x+0.008,anchor.y,anchor.z],[0,0,Math.PI/2]);
-    const belt = webbing();
-    shoulderPad(body,M,-0.54,-1,belt);
-    shoulderPad(body,M,-0.18,1,belt);
+
+    shoulderPad(body,M,-0.54,-1);
+    shoulderPad(body,M,-0.18,1);
     batchRigid(body);
 
     this.head = helmet(M);
     this.group.add(this.head);
     this.shoulders = joints.map(j=>j.clone());
-    this.tether = mesh(sweep([[0,0,0],[0.005,0.35,-0.006],[0.004,0.77,-0.0055],[0,1,0]],
-      {up:[1,0,0],r:[0.0017,0.009],seg:14,rad:12,vRep:0.5}),M.strapB,this.group);
+    this.tether = helmetTether(M,this.group);
     this.reset();
   }
 
@@ -340,13 +377,6 @@ export class Driver {
     head.rotation.set(-0.045+0.22*car.pitch+0.0032*ax-0.024*nod+0.54*heave,
       -0.086+gaze,-0.01+lateral*0.0048-gaze*0.048,'YXZ');
     head.updateMatrix();
-    // Keep the broad face of the tether against the helmet through turns.
-    this.tether.position.copy(snap).applyMatrix4(head.matrix);
-    axis.copy(anchor).applyMatrix4(body.matrix).sub(this.tether.position);
-    this.tether.scale.y = axis.length();
-    axis.normalize();
-    out.set(1,0,0).applyQuaternion(head.quaternion).projectOnPlane(axis).normalize();
-    width.crossVectors(out,axis);
-    this.tether.quaternion.setFromRotationMatrix(tetherFrame.makeBasis(out,axis,width));
+    fitTether(this.tether,head,1,anchor,body.matrix);
   }
 }

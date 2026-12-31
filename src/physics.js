@@ -204,7 +204,10 @@ export class Car {
     // Allow the turbo to spool against the brakes, but open the clutch
     // when staging a launch. Full service brake always beats the engine.
     const clutch = (1 - smoothstep(0.05, 0.85, this.brake)) * (inp.hb ? smoothstep(1, 5, speed) : 1);
-    const drive = torque(this.rpm, this.turbo) * this.throttlePlate * clutch * (this.boosting ? 1.48 : 1);
+    // Ease torque down at arcade top speed. Boost adds 18 km/h of headroom.
+    const ceiling = (inp.topSpeed || 0) + (this.boosting ? 5 : 0);
+    const pull = inp.topSpeed && !reverse ? 1 - smoothstep(ceiling - 3, ceiling + 0.5, speed) : 1;
+    const drive = torque(this.rpm, this.turbo) * this.throttlePlate * clutch * (this.boosting ? 1.48 : 1) * pull;
     const overrun = (20 + this.rpm * 0.006) * smoothstep(IDLE, 2400, coupled) * (1 - this.throttlePlate)**2;
     return (drive * limiter - overrun) * ratio * FD * 0.89 / RW * engage;
   }
@@ -333,10 +336,14 @@ export class Car {
     const gravity = G * smoothstep(0, 2, sp);
     const u = this.u + (Fx / M - gravity * (grade*cosH + crossfall*sinH)) * DT;
     const w = this.w + (Fy / M - gravity * (crossfall*cosH - grade*sinH)) * DT;
-    const vx = u * fx - w * fz, vz = u * fz + w * fx;
+    // Rotate both momentum and chassis for the arcade corner assist.
+    // This contributes no forward or braking impulse and preserves sideslip.
+    const turn = (inp.cornerRate || 0) * DT;
+    const tx = turn ? Math.cos(this.h + turn) : fx, tz = turn ? Math.sin(this.h + turn) : fz;
+    const vx = u * tx - w * tz, vz = u * tz + w * tx;
     this.x += vx * DT; this.z += vz * DT;
     this.r += Mz / IZ * DT;
-    this.h += this.r * DT;
+    this.h += this.r * DT + turn;
     const cos = Math.cos(this.h), sin = Math.sin(this.h);
     this.u = vx * cos + vz * sin; this.w = -vx * sin + vz * cos;
 

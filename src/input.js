@@ -1,4 +1,5 @@
 // OVERCAST — keyboard (QWERTY/AZERTY via physical key codes + arrows), gamepad and touch controls.
+const gasKeys = ['KeyW', 'ArrowUp', 'KeyZ'];
 export class Input {
   constructor() {
     this.k = new Set(); this.steerK = 0; this.touch = { steer: 0, gas: 0, brake: 0, hb: 0, boost: 0 };
@@ -6,7 +7,9 @@ export class Input {
     this.onDrive = () => {}; this.onAuto = () => {}; this.onCam = () => {}; this.onMute = () => {}; this.onReset = () => {}; this.onAny = () => {};
     const DRIVE = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ShiftLeft', 'ShiftRight', 'KeyZ', 'KeyQ']);
     addEventListener('keydown', (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       this.onAny();
+      if (this.onKey?.(e)) return;
       if (e.repeat) { if (DRIVE.has(e.code)) e.preventDefault(); return; }
       if (DRIVE.has(e.code)) { e.preventDefault(); this.k.add(e.code); this.onDrive(); }
       else if (e.code === 'Enter') this.onAuto();
@@ -21,8 +24,9 @@ export class Input {
     addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') this.onAny(); });
     this.bindTouch();
   }
-  reset() {
-    this.k.clear();
+  reset(keepGas = false) {
+    // Keyup still runs in the pause menu. Blur always clears every key.
+    for (const code of this.k) if (!keepGas || !gasKeys.includes(code)) this.k.delete(code);
     this.steerK = 0;
     this.padActive = this.padStart = false;
     this.releaseTouch?.();
@@ -57,7 +61,7 @@ export class Input {
     const rate = !want ? 6.8 : want * this.steerK < 0 ? 10 : 3.45;
     this.steerK += Math.max(-rate * dt, Math.min(rate * dt, want - this.steerK));
     let steer = this.steerK * (0.69 + 0.31 * Math.abs(this.steerK));
-    let gas = has('KeyW', 'ArrowUp', 'KeyZ') ? 1 : 0, brake = has('KeyS', 'ArrowDown') ? 1 : 0;
+    let gas = has(...gasKeys) ? 1 : 0, brake = has('KeyS', 'ArrowDown') ? 1 : 0;
     let hb = has('Space'), boost = has('ShiftLeft', 'ShiftRight');
     // gamepad
     let padActive = false, padStart = false;
@@ -77,7 +81,7 @@ export class Input {
     }
     if ((padActive && !this.padActive) || (padStart && !this.padStart)) this.onAny();
     if (padActive) this.onDrive();
-    if (padStart && !this.padStart) this.onAuto();
+    if (padStart && !this.padStart && !this.padMenu) this.onAuto();
     this.padActive = padActive;
     this.padStart = padStart;
     const t = this.touch;

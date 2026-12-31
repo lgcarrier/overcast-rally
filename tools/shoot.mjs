@@ -12,7 +12,7 @@ async function shot(name, w, h, q, setup, settle = 6, mobile = false) {
   page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errs.push(name + ' [' + m.type() + ']: ' + m.text()); });
   const t0 = Date.now();
   await page.goto(URL + q);
-  await page.waitForFunction(() => window.OVERCAST && OVERCAST.frames > 2, null, { timeout: 240000 });
+  await page.waitForFunction(() => window.OVERCAST, null, { timeout: 240000 });
   await page.evaluate(setup);
   const f0 = await page.evaluate(() => OVERCAST.frames);
   await page.waitForFunction((f) => OVERCAST.frames > f, f0 + settle, { timeout: 240000 });
@@ -28,13 +28,15 @@ await shot('v2_mobile', 390, 844, '?q=mid', () => { OVERCAST.hideTitle(); OVERCA
 if (!only || only.includes('controls')) {
   const ctx = await browser.newContext({ viewport: { width: 960, height: 540 } }); const page = await ctx.newPage();
   page.on('pageerror', (e) => errs.push('controls: ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errs.push('controls: ' + m.text()); });
-  await page.goto(URL + '?q=low'); await page.waitForFunction(() => window.OVERCAST && OVERCAST.frames > 3, null, { timeout: 240000 });
+  await page.goto(URL + '?q=low');
+  await page.locator('#main-menu [data-action=free]').click();
+  await page.waitForFunction(() => window.OVERCAST && OVERCAST.frames > 3, null, { timeout: 240000 });
   const a0 = await page.evaluate(() => OVERCAST.stats().auto);
   await page.keyboard.down('KeyW'); await page.waitForTimeout(1500); const a1 = await page.evaluate(() => OVERCAST.stats()); await page.keyboard.up('KeyW');
   await page.keyboard.press('Enter'); await page.waitForTimeout(300); const a2 = await page.evaluate(() => OVERCAST.stats().auto);
   await page.keyboard.press('KeyR'); await page.keyboard.press('KeyM'); await page.keyboard.press('KeyC');
   const f0 = await page.evaluate(() => OVERCAST.frames); await page.waitForFunction((f) => OVERCAST.frames > f + 3, f0, { timeout: 120000 });
-  console.log('controls: autopilot at load', a0, '| after W', a1.auto, a1.kmh + 'km/h', '| after Enter', a2);
+  console.log('controls: autopilot in free drive', a0, '| after W', a1.auto, a1.kmh + 'km/h', '| after Enter', a2);
   await ctx.close();
 }
 console.log('ERRORS', errs.length); for (const e of errs.slice(0, 20)) console.log('  ', e);

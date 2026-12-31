@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { T, LEN, at, heightAt, locate, ROAD, SHOULDER, onBridge, vnoise } from './stage.js';
 import { roadMaterial, terrainMaterial, treeMaterial, propMaterial, skyMaterial, U } from './shaders.js';
 import { buildLandscape, spruceAtlas } from './landscape.js';
+import { eventProps, nearTimingPoint } from './event-props.js';
 
 function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
@@ -439,7 +440,8 @@ export function buildWorld(scene, tex, tier) {
       locate(x, z, -1, lo);
       if (lo.dist < 7.1 || (onBridge(lo.s) && lo.dist < 22)) continue;
       const y = bankY(x,z) - 0.24;
-      const it = { x, y, z, ry, rz: tilt, sx: Math.min(width, (lo.dist - 4.3)*6.4), sy: h, s: ss };
+      const clearance = nearTimingPoint(lo.s) ? 6.8 : 4.3;
+      const it = { x, y, z, ry, rz: tilt, sx: Math.min(width, (lo.dist - clearance)*6.4), sy: h, s: ss };
       if (lo.dist < 23) {
         for (let q = -24; q <= 24; q++) {
           const k = (s + q + LEN) % LEN;
@@ -468,6 +470,7 @@ export function buildWorld(scene, tex, tier) {
         const chance = random(), ss = s + random(), d = side * distance(random(), colony);
         const scale = size(random(), colony, Math.abs(d)), aspect = random(), ry = random() * 6.28;
         if (chance > density * (0.55 + 0.65 * colony) || (ss > T.bridge[0]-2 && ss < T.bridge[1]+2)) continue;
+        if ((list === young || list === alder) && nearTimingPoint(ss) && Math.abs(d) < 9.4) continue;
         const p = at(ss), x = p.x - p.tz * d, z = p.z + p.tx * d;
         const y = Math.abs(d) < 5.45 ? heightAt(ss, d) + 0.02 : bankY(x,z);
         list.push({ x, y: y - (list === grass ? 0.105 : 0.04) * scale, z, ry, sx: scale, sy: scale * (0.68 + 0.64*aspect), s: ss });
@@ -542,6 +545,10 @@ export function buildWorld(scene, tex, tier) {
   }
   inst(logG, propMaterial({ map: tex.barkA, rep: [3, 1], color: 0xb0a090 }), logs, scene);
 
+  const gates = eventProps();
+  scene.add(...gates);
+  track(gates,treeRange);
+
   // marker posts with orange reflectors
   const postG = new THREE.BoxGeometry(0.1, 1.0, 0.1); postG.translate(0, 0.5, 0);
   const refG = new THREE.BoxGeometry(0.11, 0.16, 0.11); refG.translate(0, 0.82, 0);
@@ -563,11 +570,12 @@ export function buildWorld(scene, tex, tier) {
       const ss = (s + off + LEN) % LEN, p = at(ss), d = -Math.sign(k) * 5.95;
       const x = p.x - p.tz * d, z = p.z + p.tx * d;
       const face = Math.atan2(-p.tx, -p.tz) + Math.sign(k) * 0.5; // face back towards approaching car
-      (k > 0 ? chevR : chevL).push({ x, y: bankY(x,z) + 0.25, z, ry: face, sx: 1, s: ss });
+      const y = nearTimingPoint(ss) ? heightAt(ss,Math.sign(d)*5) + 0.34 : bankY(x,z) + 0.25;
+      (k > 0 ? chevR : chevL).push({ x, y, z, ry: face, sx: 1, s: ss });
     }
   }
   const boardG = new THREE.PlaneGeometry(1.0, 0.75); boardG.translate(0, 1.05, 0);
-  const stickG = new THREE.BoxGeometry(0.07, 1.4, 0.07); stickG.translate(0, 0.35, -0.04);
+  const stickG = new THREE.BoxGeometry(0.07, 2.1, 0.07); stickG.translate(0, 0, -0.04);
   inst(boardG, propMaterial({ map: chevronTexture(1), retro: true, rough: 0.3 }), chevR, scene);
   inst(boardG, propMaterial({ map: chevronTexture(-1), retro: true, rough: 0.3 }), chevL, scene);
   inst(stickG, propMaterial({ color: 0x404040 }), chevL.concat(chevR), scene);

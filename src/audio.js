@@ -1,4 +1,4 @@
-// Cockpit sound. All sources are edited recordings from the bundled Sound bank.
+// Cockpit recordings from the bundled Sound bank, plus a race timing buzzer.
 // The graph follows the car. No audio callback modifies simulation state.
 import { GLASS } from './shaders.js';
 
@@ -69,7 +69,7 @@ export class CockpitAudio {
     try {
       const ctx = this.ctx = new Context({latencyHint:'interactive'});
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      const limiter = ctx.createDynamicsCompressor();
+      const limiter = this.limiter = ctx.createDynamicsCompressor();
       limiter.threshold.value = -10; limiter.knee.value = 6; limiter.ratio.value = 8;
       limiter.attack.value = 0.003; limiter.release.value = 0.13;
       this.master = ctx.createGain();
@@ -77,6 +77,7 @@ export class CockpitAudio {
       limiter.connect(this.master).connect(ctx.destination);
 
       this.bus = ctx.createGain();
+      this.bus.gain.value = this.paused ? 0 : 1;
       this.bus.connect(limiter);
       // Two short, filtered early reflections from the side glass.
       const cabin = ctx.createBiquadFilter();
@@ -90,6 +91,7 @@ export class CockpitAudio {
       this.engine = ctx.createBiquadFilter();
       this.engine.frequency.value = 1200; this.engine.Q.value = 0.2;
       this.engine.connect(this.bus);
+      this.volume();
       this.bank.then(async bank => {
         this.bank = null;
         if (!bank) return;
@@ -103,11 +105,43 @@ export class CockpitAudio {
   volume() {
     if (!this.master) return;
     const t = this.ctx.currentTime;
-    const gain = this.status === 'ready' && !this.muted && !document.hidden ? 0.78 : 0;
+    const gain = !this.muted && !document.hidden ? 0.78 : 0;
     this.master.gain.setTargetAtTime(gain, t, 0.016);
+    this.bus.gain.setTargetAtTime(this.paused ? 0 : 1, t, 0.016);
   }
 
   setMuted(value) { this.muted = value; this.volume(); }
+  setPaused(value) { this.paused = value; this.volume(); }
+
+  // A short mechanical click for menu navigation. The cockpit bus stays
+  // silent until play resumes, including while changing the sound setting.
+  click() {
+    if (!this.clips || this.muted || document.hidden) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const source = ctx.createBufferSource(), gain = ctx.createGain();
+    source.buffer = this.clips.lever;
+    source.playbackRate.value = 2.2;
+    gain.gain.setValueAtTime(0.25, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+    source.connect(gain).connect(this.limiter);
+    source.start(t);
+    source.stop(t + 0.1);
+  }
+
+  signal(kind) {
+    if (!this.limiter || this.muted || document.hidden) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const source = ctx.createOscillator(), gain = ctx.createGain();
+    const end = t + (kind === 'count' ? 0.125 : kind === 'finish' ? 0.55 : 0.34);
+    source.frequency.setValueAtTime(kind === 'count' ? 790 : 1240, t);
+    if (kind === 'finish') source.frequency.exponentialRampToValueAtTime(1950, end);
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(0.13, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, end);
+    source.connect(gain).connect(kind === 'finish' ? this.limiter : this.bus);
+    source.start(t);
+    source.stop(end);
+  }
 
   reset() {
     this.previous = null;

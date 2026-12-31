@@ -45,7 +45,7 @@ try {
   });
   Object.assign(meta, { viewport, deviceScaleFactor, browser: browser.version(), quality, url: url.href });
   console.log(meta);
-  if (mode !== 'controls') await page.evaluate(() => { OVERCAST.hideTitle(); document.querySelector('#title').style.display = 'none'; });
+  if (mode !== 'controls') await page.evaluate(() => OVERCAST.hideTitle());
   const data = { meta };
   if (mode === 'shots') {
     const shots = [['start',70,21],['ridge',1838,26],['bridge',1671,19],['turn',300,15],['wide',70,21],['slide',0,19]];
@@ -114,8 +114,9 @@ try {
     const sample = () => page.evaluate(() => ({
       ...OVERCAST.stats(), steer: OVERCAST.car.steer, odo: OVERCAST.car.odo, lap: OVERCAST.car.lap,
     }));
-    await page.waitForFunction(() => OVERCAST.frames > 8);
     await page.screenshot({path: out + '/intro.png'});
+    await page.locator('#main-menu [data-action=free]').click();
+    await page.waitForFunction(() => OVERCAST.frames > 8);
     data.intro = await sample();
     assert.equal(data.intro.auto, true);
     if (viewport.width < 760) {

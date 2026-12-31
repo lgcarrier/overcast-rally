@@ -62,8 +62,8 @@ try {
   page.on('response', r => { if (r.status() >= 400) errors.push(r.url()); });
   await page.addInitScript(installTap);
   await page.goto(url, { timeout: 90000 });
+  await page.locator('#main-menu [data-action=free]').click();
   await page.waitForFunction(() => window.OVERCAST?.frames > 8);
-  await page.mouse.click(20, 20);
   await page.waitForFunction(() => window.mixTap?.context.state === 'running');
   await page.waitForFunction(() => ['ready','unavailable'].includes(OVERCAST.stats().sound));
   if (await page.evaluate(() => OVERCAST.stats().sound !== 'ready')) throw new Error('Sound bank failed to load');
@@ -103,7 +103,7 @@ try {
       rec.frames += block.length / 2;
     };
     addEventListener('keydown', e => {
-      if (e.code === 'KeyM') rec.marks.push(Math.round(ctx.currentTime * ctx.sampleRate) - rec.first);
+      if (e.code === 'KeyM' || e.code === 'Escape') rec.marks.push(Math.round(ctx.currentTime * ctx.sampleRate) - rec.first);
     }, true);
     mixTap.connect(reader);
     return ctx.sampleRate;
@@ -116,7 +116,12 @@ try {
   await page.waitForFunction(rate => recording.frames >= recording.marks[0] + 1.6 * rate, rate);
   await page.keyboard.press('m');
   await page.waitForFunction(rate => recording.frames >= recording.marks[1] + 1.5 * rate, rate);
-  const { encoded, marks: [mute, resume], gaps, clock } = await page.evaluate(() => {
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(rate => recording.frames >= recording.marks[2] + 1.2 * rate, rate);
+  if ((await snapshot()).screen !== 'paused') errors.push('Pause menu did not open');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(rate => recording.frames >= recording.marks[3] + rate, rate);
+  const { encoded, marks: [mute, resume, pause, unpause], gaps, clock } = await page.evaluate(() => {
     const { chunks, marks, gaps, clock, reader } = recording;
     mixTap.disconnect(reader);
     const encoded = chunks.map(chunk => btoa(String.fromCharCode(...new Uint8Array(chunk.buffer))));
@@ -130,6 +135,9 @@ try {
   const driving = levels(drive);
   const muted = levels(section(mute + 0.7 * rate, resume - 0.1 * rate));
   const resumed = levels(section(resume + 0.5 * rate, resume + 1.5 * rate));
+  const paused = levels(section(pause + 0.6 * rate, unpause - 0.1 * rate));
+  const unpaused = levels(section(unpause + 0.3 * rate, unpause + rate));
+  if (paused.peak > 0.0001 || unpaused.peak < 0.001) errors.push('Pause or resume signal incorrect');
   if (gaps.length) errors.push('Missing audio blocks');
   for (const [i, { sequence, frame, expected, size }] of clock.entries()) {
     const repeated = encoded[sequence] === encoded[sequence-1] && /[^A=]/.test(encoded[sequence]);
@@ -148,6 +156,7 @@ try {
     url, browser: browser.version(), rate, channels: 2, start, end, gaps, clock, errors, blocks: encoded.length,
     driving: { seconds: drive.length / (2 * rate), ...driving },
     muteCheck: { muteAt: 1, resumeAt: 1 + (resume - mute) / rate, muted, resumed },
+    pauseCheck: { paused, unpaused },
   };
   await writeFile(join(out, 'driving.wav'), wav(drive, rate));
   await writeFile(join(out, 'mute.wav'), wav(check, rate));
