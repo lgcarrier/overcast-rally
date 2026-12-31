@@ -2,6 +2,8 @@
 
 Race the 2.048 km Pine Ridge loop on wet asphalt and timber. The game uses WebGL 2 and Three.js r169. Choose **Start stage** to race the clock or **Free drive** to watch the showcase driver and take the wheel at any time.
 
+[Play Overcast Rally](https://overcast-rally.aidaredevils.chatgpt.site/) · [Full reproduction prompt and reference build](docs/reproduction-prompt.md)
+
 **Noncommercial use only.** Commercial use of the game, code or assets requires prior written permission from Louis-Guillaume Carrier-Bédard. See the [license in French and English](LICENSE) for the full terms and third-party exclusions.
 
 The v2 textures start from AI-generated photographic source plates (`tools/src_tex/`) that `tools/bake_v2.py` makes seamless and bakes into albedo, normal and roughness maps plus an RGBA foliage atlas. The local sound bank in `assets/audio/` adds 2.6 MB of PCM audio and a cue index.
